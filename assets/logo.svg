@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="WeightLab AI Logo">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#1E1B4B" />
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#818CF8" />
+    </linearGradient>
+    <linearGradient id="liquidGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0.55" />
+    </linearGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bgGrad)" stroke="url(#accentGrad)" stroke-width="3" />
+
+  <!-- Subtle Tensor Grid -->
+  <g stroke="#334155" stroke-width="1" opacity="0.45">
+    <line x1="48" y1="64" x2="208" y2="64" />
+    <line x1="48" y1="128" x2="208" y2="128" />
+    <line x1="48" y1="192" x2="208" y2="192" />
+    <line x1="64" y1="48" x2="64" y2="208" />
+    <line x1="128" y1="48" x2="128" y2="208" />
+    <line x1="192" y1="48" x2="192" y2="208" />
+  </g>
+
+  <!-- Flask Liquid -->
+  <path d="M84 148 L172 148 L190 184 C194 192 188 202 179 202 L77 202 C68 202 62 192 66 184 Z" fill="url(#liquidGrad)" />
+
+  <!-- Laboratory Flask Outline -->
+  <path d="M104 54 L152 54 M110 54 L110 98 L64 184 C59 194 66 206 77 206 L179 206 C190 206 197 194 192 184 L146 98 L146 54"
+        fill="none" stroke="url(#accentGrad)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Neural / Tensor Nodes Inside Flask -->
+  <g stroke="#38BDF8" stroke-width="2.5" opacity="0.9">
+    <line x1="128" y1="118" x2="98" y2="156" />
+    <line x1="128" y1="118" x2="158" y2="156" />
+    <line x1="98" y1="156" x2="158" y2="156" />
+    <line x1="98" y1="156" x2="128" y2="184" />
+    <line x1="158" y1="156" x2="128" y2="184" />
+  </g>
+  <circle cx="128" cy="118" r="7" fill="#38BDF8" />
+  <circle cx="98" cy="156" r="7" fill="#818CF8" />
+  <circle cx="158" cy="156" r="7" fill="#818CF8" />
+  <circle cx="128" cy="184" r="7" fill="#38BDF8" />
+</svg>

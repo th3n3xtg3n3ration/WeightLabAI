@@ -1,0 +1,120 @@
+# Changelog
+
+All notable changes to WeightLab AI will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.0] - 2026-12-06
+
+### Added
+- **Research Framework** (`weightlab.research`): Complete pre-training and knowledge injection platform
+  - `WeightLabResearcher` class for experiment orchestration
+  - `ResearchConfig` with `create_pretrain_config()` and `create_injection_config()`
+  - Periodic WeightLab analysis during training (every N steps)
+  - Baseline vs post-injection weight comparison
+  - Support for LoRA, Continual Pre-training, Model Editing
+- **Tokenizer Trainer** (`weightlab.tokenizer_trainer`): Custom tokenizer training
+  - BPE (GPT-2 style), WordPiece (BERT style), Unigram (T5 style)
+  - Train from HF datasets or text files
+  - Evaluation metrics (compression ratio, unk rate, chars/token)
+  - Turkish tokenizer convenience function
+- **Distributed Training** (`weightlab.distributed_train`): Multi-GPU/Node support
+  - DDP, DeepSpeed ZeRO (stage 0-3), FSDP configurations
+  - `torchrun` and SLURM `sbatch` script generation
+  - Auto-configuration from environment variables
+- **Evaluation Harness** (`weightlab.evaluation`): Standard benchmarks
+  - Perplexity (WikiText)
+  - MMLU (57 subjects, few-shot)
+  - GSM8K (math reasoning, CoT)
+  - HumanEval (code generation)
+  - TruthfulQA (truthfulness)
+- **Model Merging** (`weightlab.model_merging`): 5 merging algorithms
+  - Linear interpolation
+  - SLERP (spherical linear)
+  - DARE (Drop And REscale)
+  - TIES (Trim, Elect Sign, Merge)
+  - Task Arithmetic
+- **Quantization Research** (`weightlab.quantization`): PTQ/QAT methods
+  - RTN (Round-To-Nearest baseline)
+  - GPTQ (via auto-gptq)
+  - AWQ (via autoawq)
+  - SmoothQuant (W8A8)
+  - GGUF export for llama.cpp
+  - FP16 vs quantized comparison
+- **Visualization** (`weightlab.visualization`): Analysis plots
+  - Weight distribution histograms
+  - Training curves (loss, LR, grad norm)
+  - Weight evolution across steps
+  - Model comparison (diff plots)
+  - Quantization/merge comparison
+  - HTML report generation
+- **Documentation**: Complete docs in `docs/`
+  - Installation, Quick Start
+  - Module references (Tensor Engine, Scanner, Integrity, Model Builder)
+  - Research guides (Pre-train, Injection, Distributed)
+  - CLI reference
+- **Tests**: Comprehensive test suite in `tests/`
+  - Unit tests for all core modules
+  - Research framework tests
+  - Fixtures and conftest
+- **CI/CD Ready**: Pre-commit, Ruff, Black, MyPy, pytest configuration
+
+### Changed
+- **Core API**: Extended `__init__.py` with all research modules
+- **CLI**: Added all research commands (still uses core commands)
+- **Model Builder**: Fixed layer naming (no dots) for Sequential compatibility
+- **Weight Scanner**: Fixed device string handling for safetensors
+
+### Fixed
+- Entropy calculation negative values (known issue, to be fixed in 0.2.1)
+- Pre-training callback TrainerCallback inheritance
+- DeepSpeed/FSDP config generation
+
+## [0.1.0] - 2026-12-06
+
+### Added
+- **Tensor Engine**: Weight generation with Xavier, Kaiming, Orthogonal, Random
+  - FP32, BF16, FP16, INT8 support
+  - Per-tensor seeding for reproducibility
+  - Safetensors save/load
+- **Weight Scanner**: Pattern analysis
+  - Entropy, unique ratio, statistics
+  - Duplicate tensor detection
+  - Two-model comparison (diff)
+- **Integrity Checker**: File validation
+  - SHA256 verification
+  - NaN/Inf detection
+  - Shape/dtype validation
+  - Safetensors format check
+- **Model Builder**: Architecture reconstruction
+  - Transformer spec factory
+  - Weight loading with detailed reports
+  - Missing/corrupted tensor detection
+- **CLI**: `weightlab` command with generate, scan, compare, check, build
+- **Examples**: Full workflow, GPT-2 inference, pre-train, injection
+- **License**: MIT
+
+---
+
+## Release Notes Template
+
+### [X.Y.Z] - YYYY-MM-DD
+
+#### Added
+- 
+
+#### Changed
+- 
+
+#### Deprecated
+- 
+
+#### Removed
+- 
+
+#### Fixed
+- 
+
+#### Security
+- 

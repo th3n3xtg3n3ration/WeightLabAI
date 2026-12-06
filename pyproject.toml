@@ -1,0 +1,190 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "weightlab"
+version = "0.2.0"
+description = "AI Model Weight Generator & Analyzer - Comprehensive Research Platform"
+readme = "README.md"
+authors = [{name = "WeightLab AI Team", email = "team@weightlab.ai"}]
+license = {file = "LICENSE"}
+requires-python = ">=3.9"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+keywords = ["llm", "weights", "research", "pretraining", "quantization", "model-merging", "tokenizer"]
+dependencies = [
+    "torch>=2.0.0",
+    "numpy>=1.24.0",
+    "safetensors>=0.4.0",
+    "transformers>=4.36.0",
+    "accelerate>=0.25.0",
+    "datasets>=2.16.0",
+    "tokenizers>=0.15.0",
+    "huggingface-hub>=0.20.0",
+    "tqdm>=4.66.0",
+    "pyyaml>=6.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4.0",
+    "pytest-cov>=4.1.0",
+    "pytest-mock>=3.12.0",
+    "black>=23.12.0",
+    "ruff>=0.1.15",
+    "mypy>=1.8.0",
+    "pre-commit>=3.6.0",
+]
+research = [
+    "peft>=0.7.0",
+    "bitsandbytes>=0.43.0",
+]
+quantization = [
+    "auto-gptq>=0.5.0",
+    "autoawq>=0.1.0",
+]
+distributed = [
+    "deepspeed>=0.12.0",
+    "fairscale>=0.4.13",
+]
+visualization = [
+    "matplotlib>=3.8.0",
+    "seaborn>=0.13.0",
+    "tensorboard>=2.15.0",
+]
+all = [
+    "peft>=0.7.0",
+    "bitsandbytes>=0.43.0",
+    "auto-gptq>=0.5.0",
+    "autoawq>=0.1.0",
+    "deepspeed>=0.12.0",
+    "fairscale>=0.4.13",
+    "matplotlib>=3.8.0",
+    "seaborn>=0.13.0",
+    "tensorboard>=2.15.0",
+]
+
+[project.scripts]
+weightlab = "weightlab.cli:main"
+weightlab-viz = "weightlab.visualization:generate_report"
+
+[project.urls]
+Homepage = "https://github.com/th3n3xtg3n3ration/WeightLabAI"
+Repository = "https://github.com/th3n3xtg3n3ration/WeightLabAI"
+Issues = "https://github.com/th3n3xtg3n3ration/WeightLabAI/issues"
+Documentation = "https://th3n3xtg3n3ration.github.io/WeightLabAI"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["weightlab*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "SIM", # flake8-simplify
+    "T20", # flake8-print
+]
+ignore = [
+    "E501",  # line too long (handled by black)
+    "B008",  # function calls in default args
+]
+[tool.ruff.per-file-ignores]
+"tests/*" = ["S101", "T201"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+
+[tool.black]
+line-length = 100
+target-version = ["py39"]
+include = '\.pyi?$'
+exclude = '''
+/(
+    \.git
+  | \.hg
+  | \.mypy_cache
+  | \.tox
+  | \.venv
+  | _build
+  | buck-out
+  | build
+  | dist
+  | __pycache__
+)/
+'''
+
+[tool.mypy]
+python_version = "3.9"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+no_implicit_optional = true
+strict_optional = true
+ignore_missing_imports = true
+exclude = [
+    "tests/",
+    "examples/",
+    "research_output/",
+    "visualizations/",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-v --strict-markers --tb=short"
+markers = [
+    "slow: marks tests as slow",
+    "gpu: marks tests as requiring GPU",
+    "integration: marks tests as integration tests",
+]
+
+[tool.coverage.run]
+source = ["weightlab"]
+omit = ["tests/", "examples/", "*/__pycache__/*"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "def __repr__",
+    "raise AssertionError",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+]
+
+[tool.pre-commit.hooks]
+trailing-whitespace = {}
+end-of-file-fixer = {}
+check-yaml = {}
+check-added-large-files = {args = ["--maxkb=1000"]}
+check-merge-conflict = {}
+debug-statements = {}
+mixed-line-ending = {args = ["--fix=lf"]}
+
+[tool.setuptools.package-data]
+"*" = ["*.md", "*.txt", "*.json", "*.yaml", "*.yml"]
