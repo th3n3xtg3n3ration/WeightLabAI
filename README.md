@@ -6,15 +6,14 @@
 
 **Comprehensive Research Platform for LLM Weight Analysis, Generation, Training & Optimization**
 
-[![PyPI version](https://img.shields.io/pypi/v/weightlab.svg)](https://pypi.org/project/weightlab/)
-[![Python Version](https://img.shields.io/pypi/pyversions/weightlab.svg)](https://pypi.org/project/weightlab/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Build Status](https://img.shields.io/github/actions/workflow/status/th3n3xtg3n3ration/WeightLabAI/ci.yml?branch=main)](https://github.com/th3n3xtg3n3ration/WeightLabAI/actions)
-[![Coverage](https://img.shields.io/codecov/c/github/th3n3xtg3n3ration/WeightLabAI)](https://codecov.io/gh/th3n3xtg3n3ration/WeightLabAI)
+[![Version](https://img.shields.io/badge/version-0.2.0-blue.svg)](CHANGELOG.md)
+[![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.0%2B-EE4C2C.svg)](https://pytorch.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![CI](https://github.com/th3n3xtg3n3ration/WeightLabAI/actions/workflows/ci.yml/badge.svg)](https://github.com/th3n3xtg3n3ration/WeightLabAI/actions/workflows/ci.yml)
 [![Code Style: Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Code Style: Black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
-[![Pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit&logoColor=white)](https://github.com/pre-commit/pre-commit)
-[![Documentation](https://img.shields.io/badge/docs-latest-blue.svg)](https://th3n3xtg3n3ration.github.io/WeightLabAI)
+[![Pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit&logoColor=white)](.pre-commit-config.yaml)
 
 </div>
 

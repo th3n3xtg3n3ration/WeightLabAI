@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Periodic WeightLab analysis during training (every N steps)
   - Baseline vs post-injection weight comparison
   - Support for LoRA, Continual Pre-training, Model Editing
+  - Multi-architecture from-scratch configs (`gpt2`, `llama`, `mistral`, `qwen2`, `gemma`, `bert`, `roberta`, `t5`) and `task_type` (`causal`, `masked_lm`, `seq2seq`)
+- **Closed-API Evaluation** (`weightlab.evaluation`): Benchmark evaluation support for OpenAI, Anthropic, and Gemini APIs
+- **CI & Tooling**: GitHub Actions CI workflow (`.github/workflows/ci.yml`), pre-commit configuration, and SVG logo (`assets/logo.svg`)
 - **Tokenizer Trainer** (`weightlab.tokenizer_trainer`): Custom tokenizer training
   - BPE (GPT-2 style), WordPiece (BERT style), Unigram (T5 style)
   - Train from HF datasets or text files
