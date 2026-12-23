@@ -5,6 +5,21 @@ All notable changes to WeightLab AI will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Entropy is now correct: it runs from 0 (constant) to 8 bits (uniform). It was
+  computed from densities, so it could be negative and ordinary weights were
+  reported as suspicious
+
+### Changed
+- Documentation rewritten in plain language and checked against the code. Links
+  to pages that never existed are gone, and incomplete features are listed under
+  "Known limits" in the README
+
+### Added
+- Command reference (`docs/cli.md`)
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

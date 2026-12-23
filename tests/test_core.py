@@ -116,6 +116,23 @@ class TestWeightScanner:
         self.engine = TensorEngine(device="cpu")
         self.engine.set_seed(42)
 
+    def test_entropy_scale(self):
+        """Entropy runs from 0 (constant) to 8 bits (uniform), on both scan paths."""
+        self.engine.set_seed(0)
+        result = self.scanner.scan_tensors({
+            "constant": torch.ones(500),
+            "small_values": torch.randn(300, 300) * 0.02,
+            "uniform": torch.rand(300, 300),
+            "chunked": torch.randn(1100, 1000) * 0.02,
+        })
+        entropy = {name: info.entropy for name, info in result.tensors.items()}
+
+        assert entropy["constant"] == 0
+        assert 6 < entropy["small_values"] < 8
+        assert 7.9 < entropy["uniform"] <= 8
+        assert 6 < entropy["chunked"] < 8
+        assert not any(p.startswith("small_values") for p in result.suspicious_patterns)
+
     def test_scan_basic(self):
         specs = [
             TensorSpec("w1", (100, 100), DType.FP32, InitMethod.XAVIER_UNIFORM, seed=42),

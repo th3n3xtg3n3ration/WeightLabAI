@@ -1,146 +1,96 @@
-# Quick Start
+# Quick start
 
-## 1. Generate Weights
+In this guide you generate two small weight files, scan one, compare them and
+check one. It runs on a CPU and downloads nothing. First
+[install WeightLab](installation.md).
 
-```python
-from weightlab import TensorEngine, TensorSpec, DType, InitMethod
+## 1. Generate two files
 
-engine = TensorEngine(device="cuda")
-
-specs = [
-    TensorSpec("embedding.weight", (50000, 768), DType.FP32, InitMethod.XAVIER_UNIFORM, seed=42),
-    TensorSpec("layer_0.attention.q_proj.weight", (768, 768), DType.FP32, InitMethod.XAVIER_UNIFORM, seed=43),
-    TensorSpec("layer_0.attention.k_proj.weight", (768, 768), DType.FP32, InitMethod.XAVIER_UNIFORM, seed=44),
-    TensorSpec("layer_0.attention.v_proj.weight", (768, 768), DType.FP32, InitMethod.XAVIER_UNIFORM, seed=45),
-    TensorSpec("layer_0.attention.out_proj.weight", (768, 768), DType.FP32, InitMethod.XAVIER_UNIFORM, seed=46),
-    TensorSpec("lm_head.weight", (50000, 768), DType.FP32, InitMethod.XAVIER_UNIFORM, seed=47),
-]
-
-tensors = engine.create_tensors(specs)
-engine.save_safetensors("my_weights.safetensors", tensors)
-```
-
-**CLI:**
-```bash
-weightlab generate -o my_weights.safetensors \
-  --specs "embedding.weight:50000,768:FP32:XAVIER_UNIFORM" \
-  --specs "layer_0.attention.q_proj.weight:768,768:FP32:XAVIER_UNIFORM" \
-  --seed 42
-```
-
-## 2. Scan & Analyze Weights
-
-```python
-from weightlab import WeightScanner
-
-scanner = WeightScanner(device="cuda")
-result = scanner.scan_file("my_weights.safetensors")
-
-print(f"Total params: {result.total_params:,}")
-print(f"Size: {result.total_size_mb:.2f} MB")
-print(f"Duplicates: {len(result.duplicate_tensors)}")
-print(f"Suspicious patterns: {len(result.suspicious_patterns)}")
-
-for pattern in result.suspicious_patterns:
-    print(f"  ⚠ {pattern}")
-```
-
-**CLI:**
-```bash
-weightlab scan my_weights.safetensors --verbose
-```
-
-## 3. Integrity Check
-
-```python
-from weightlab import IntegrityChecker
-
-checker = IntegrityChecker(device="cuda")
-checker.check_file("my_weights.safetensors", expected_hash="abc123...")
-checker.print_report()
-
-# JSON output for CI/CD
-import json
-print(json.dumps(checker.summary(), indent=2))
-```
-
-**CLI:**
-```bash
-weightlab check my_weights.safetensors --json
-weightlab check my_weights.safetensors --expected-hash abc123...
-```
-
-## 4. Load into Hugging Face Model
-
-```python
-from weightlab import TensorEngine
-from transformers import AutoModelForCausalLM, AutoTokenizer
-
-# Load reference model to get architecture
-model = AutoModelForCausalLM.from_pretrained("gpt2")
-tokenizer = AutoTokenizer.from_pretrained("gpt2")
-
-# Load your generated weights
-engine = TensorEngine()
-weights = engine.load_safetensors("my_weights.safetensors")
-
-# Map and load
-model_dict = model.state_dict()
-for name, param in weights.items():
-    if name in model_dict and model_dict[name].shape == param.shape:
-        model_dict[name].copy_(param)
-
-model.load_state_dict(model_dict, strict=False)
-
-# Generate text
-inputs = tokenizer("The future of AI is", return_tensors="pt")
-with torch.no_grad():
-    outputs = model.generate(**inputs, max_new_tokens=50)
-print(tokenizer.decode(outputs[0], skip_special_tokens=True))
-```
-
-## 5. Run Full Example
+Each spec has four parts: `name:shape:dtype:init`. List all specs after one
+`--specs`. If you repeat the option, only the last one counts.
 
 ```bash
-# Basic workflow
-python examples/full_workflow.py
-
-# Pre-training from scratch
-python examples/pretrain_example.py
-
-# Knowledge injection (LoRA)
-python examples/injection_example.py --method lora --steps 1000
-
-# GPT-2 inference with generated weights
-python examples/gpt2_inference.py
+weightlab generate -o a.safetensors --seed 42 \
+  --specs embedding.weight:1000,64:FP32:XAVIER_UNIFORM \
+          layer.weight:64,64:FP32:ORTHOGONAL \
+          layer.bias:64:FP32:ZEROS
 ```
 
-## 6. Compare Two Weight Files
+Run it again with `-o b.safetensors --seed 7` for the second file.
+
+## 2. Scan a file
+
+```
+$ weightlab scan a.safetensors --verbose
+File: a.safetensors
+Total params: 68,160
+Total size: 0.26 MB
+Tensors: 3
+
+Suspicious patterns (2):
+  layer.bias: Low entropy (0.0000) - possible constant/pattern
+  layer.bias: Zero standard deviation - constant tensor
+
+Tensor details:
+  embedding.weight: (1000, 64) torch.float32 entropy=7.997 unique_ratio=0.998
+  layer.bias: (64,) torch.float32 entropy=0.000 unique_ratio=0.016
+  layer.weight: (64, 64) torch.float32 entropy=7.145 unique_ratio=1.000
+```
+
+"Suspicious" means "look at this", not "broken". Here the bias is constant
+because you asked for zeros. The [weight scanner](modules/weight_scanner.md)
+page explains each number.
+
+## 3. Compare two files
+
+```
+$ weightlab compare a.safetensors b.safetensors
+Only in a.safetensors: []
+Only in b.safetensors: []
+Common keys: 3
+  embedding.weight: mean_diff=5.02e-02 max_diff=1.50e-01 cos_sim=-0.003347
+  layer.weight: mean_diff=1.41e-01 max_diff=6.44e-01 cos_sim=0.000286
+```
+
+A cosine similarity near 0 means the tensors are unrelated, as expected from
+two seeds. Two checkpoints of the same training run are usually close to 1. The
+bias is not listed because it did not change.
+
+## 4. Check a file
+
+```
+$ weightlab check a.safetensors
+...
+✓ [PASS] file_hash: SHA256 computed
+✓ [PASS] tensor_shapes: All 3 tensors have valid shapes
+⚠ [WARN] tensor_values: Found 2 suspicious tensors
+✓ [PASS] nan_inf_check: No NaN or Inf values
+✓ [PASS] dtype_consistency: Found 1 unique dtypes
+✓ [PASS] safetensors_format: Valid safetensors format
+...
+Total: 6 | Passed: 5 | Warnings: 1 | Failed: 0
+```
+
+To confirm that a file is the one you expect, add `--expected-hash` and its
+SHA256. If they differ, the command exits with code 1.
+
+## 5. Do the same from Python
 
 ```python
-from weightlab import WeightScanner
+from weightlab import IntegrityChecker, WeightScanner
 
-scanner = WeightScanner()
-diff = scanner.compare_weights("model_a.safetensors", "model_b.safetensors")
+result = WeightScanner().scan_file("a.safetensors")
+print(f"{result.total_params:,} parameters")
+for warning in result.suspicious_patterns:
+    print(warning)
 
-print(f"Only in A: {len(diff['only_in_1'])}")
-print(f"Only in B: {len(diff['only_in_2'])}")
-print(f"Common: {len(diff['common_keys'])}")
-
-for key, d in diff['differences'].items():
-    if d['mean_abs_diff'] > 1e-4:
-        print(f"  {key}: mean_diff={d['mean_abs_diff']:.2e}, cos_sim={d['cosine_sim']:.6f}")
+checker = IntegrityChecker()
+checker.check_file("a.safetensors")
+print(checker.summary()["failed"], "checks failed")
 ```
 
-**CLI:**
-```bash
-weightlab compare model_a.safetensors model_b.safetensors
-```
+## Next
 
-## Next Steps
-
-- [Pre-training Guide](research/pretrain.md) - Train from scratch
-- [Knowledge Injection](research/injection.md) - LoRA, Continual, Editing
-- [Model Merging](merging.md) - Combine multiple models
-- [Quantization](quantization.md) - Compress models
-- [Evaluation](evaluation.md) - Run benchmarks
+- [Command reference](cli.md): every command and option
+- [Model builder](modules/model_builder.md): check weights against an architecture
+- [Pre-training](research/pretrain.md): train a model and follow its weights

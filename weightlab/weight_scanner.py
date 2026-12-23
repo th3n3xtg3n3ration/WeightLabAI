@@ -80,6 +80,13 @@ class WeightScanner:
         # For large tensors, use chunked streaming
         return self._analyze_tensor_chunked(tensor, name)
 
+    @staticmethod
+    def _entropy(values: np.ndarray) -> float:
+        """Shannon entropy in bits of a 256-bin histogram: 0 (constant) to 8 (uniform)."""
+        counts, _ = np.histogram(values, bins=256)
+        p = counts[counts > 0] / counts.sum()
+        return float(np.sum(p * np.log2(1 / p)))
+
     def _analyze_tensor_full(self, tensor: torch.Tensor, name: str) -> TensorInfo:
         """Analyze small tensor in one go."""
         flat = tensor.flatten().float().cpu().numpy()
@@ -87,9 +94,7 @@ class WeightScanner:
         _, counts = np.unique(flat, return_counts=True)
         unique_ratio = len(counts) / len(flat)
 
-        hist, _ = np.histogram(flat, bins=256, density=True)
-        hist = hist[hist > 0]
-        entropy = -np.sum(hist * np.log2(hist))
+        entropy = self._entropy(flat)
 
         tensor_bytes = tensor.cpu().numpy().tobytes()
         hash_md5 = hashlib.md5(tensor_bytes).hexdigest()
@@ -127,9 +132,7 @@ class WeightScanner:
         _, counts = np.unique(samples, return_counts=True)
         unique_ratio = len(counts) / sample_size
 
-        hist, _ = np.histogram(samples, bins=256, density=True)
-        hist = hist[hist > 0]
-        entropy = -np.sum(hist * np.log2(hist))
+        entropy = self._entropy(samples)
 
         # Full pass for exact mean/std/min/max (streaming)
         for i in range(0, numel, self.CHUNK_SIZE):
