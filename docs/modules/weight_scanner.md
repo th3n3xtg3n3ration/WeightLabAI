@@ -1,184 +1,81 @@
-# Weight Scanner
+# Weight scanner
 
-Analyze weight files for patterns, anomalies, and statistical properties.
-
-## Classes
-
-### `WeightScanner(device: str = "cuda")`
-
-Main scanner for weight analysis.
+`WeightScanner` measures every tensor in a file and points out the unusual
+ones. It can also compare two files.
 
 ```python
 from weightlab import WeightScanner
 
-scanner = WeightScanner(device="cuda")
-result = scanner.scan_file("model.safetensors")
-```
-
-### `ScanResult`
-
-Contains analysis results:
-
-```python
-ScanResult(
-    tensors: Dict[str, TensorInfo],      # Per-tensor info
-    total_params: int,                    # Total parameters
-    total_size_mb: float,                 # File size in MB
-    duplicate_tensors: List[Tuple[str, str]],  # (tensor_a, tensor_b) identical pairs
-    suspicious_patterns: List[str]        # Human-readable warnings
-)
-```
-
-### `TensorInfo`
-
-Per-tensor statistics:
-
-```python
-TensorInfo(
-    name: str,
-    shape: Tuple[int, ...],
-    dtype: str,
-    numel: int,
-    mean: float,
-    std: float,
-    min_val: float,
-    max_val: float,
-    entropy: float,           # Shannon entropy (higher = more random)
-    unique_ratio: float,      # Unique values / total values
-    hash_md5: str             # MD5 for duplicate detection
-)
-```
-
-## Analysis Features
-
-### 1. Entropy Analysis
-
-Measures randomness of weight distributions. Low entropy indicates patterns or constants.
-
-```python
-result = scanner.scan_file("model.safetensors")
-
+result = WeightScanner().scan_file("a.safetensors")
 for name, info in result.tensors.items():
-    if info.entropy < 1.0:
-        print(f"⚠ {name}: Low entropy ({info.entropy:.4f}) - possible pattern")
-    elif info.entropy > 10.0:
-        print(f"✓ {name}: High entropy ({info.entropy:.4f}) - well distributed")
+    print(name, info.shape, f"std={info.std:.4f} entropy={info.entropy:.2f}")
 ```
 
-### 2. Duplicate Detection
+## What a scan returns
 
-Finds identical tensors (same values, not just shape).
+| Field of `ScanResult` | Meaning |
+|---|---|
+| `tensors` | Statistics of each tensor, by name |
+| `total_params` | Number of values in the file |
+| `total_size_mb` | Size of the tensors in MB |
+| `duplicate_tensors` | Pairs of tensors with the same content |
+| `suspicious_patterns` | Warnings in plain text |
+
+Each tensor has `shape`, `dtype`, `numel`, `mean`, `std`, `min_val`, `max_val`,
+`entropy`, `unique_ratio` and `hash_md5`.
+
+## How to read the numbers
+
+**Entropy** tells how evenly the values are spread. The scanner sorts them into
+256 equal bins between the smallest and the largest value and measures the
+result in bits. The scale runs from 0 to 8:
+
+| Tensor | Entropy |
+|---|---|
+| All values equal | 0 |
+| Normal distribution, 768 × 768 | about 6.8 |
+| Uniform distribution, 768 × 768 | about 8 |
+
+A few extreme values lower the entropy, because they stretch the bins.
+
+**Unique ratio** is the number of different values divided by the number of
+values. It is low for constant and quantized tensors.
+
+For tensors with more than one million values, both numbers are estimated from
+100,000 random values.
+
+## Warnings
+
+| Warning | Condition |
+|---|---|
+| Very low unique value ratio | Below 0.01 |
+| Low entropy | Below 1 |
+| Zero standard deviation | All values equal |
+| Unusually large mean | Above 100 or below -100 |
+
+A warning is a reason to look, not proof of an error. New biases and
+normalization weights are constant, so they always appear.
+
+## Limits
+
+- For tensors with more than one million values, duplicates are found from the
+  shape and the first and last 1,000 values. Two such tensors can be reported
+  as equal although the middle differs.
+- A scan cannot prove that weights were trained. Random and trained weights can
+  have similar statistics.
+
+## Compare two files
 
 ```python
-for tensor_a, tensor_b in result.duplicate_tensors:
-    print(f"Duplicate: {tensor_a} == {tensor_b}")
+diff = WeightScanner().compare_weights("a.safetensors", "b.safetensors")
+for name, d in diff["differences"].items():
+    print(name, d["mean_abs_diff"], d["cosine_sim"])
 ```
 
-Common in LayerNorm weights (all 1.0) and biases (all 0.0).
+| Key | Meaning |
+|---|---|
+| `only_in_1`, `only_in_2` | Names found in one file only |
+| `common_keys` | Names found in both |
+| `differences` | Per tensor: `mean_abs_diff`, `max_abs_diff`, `rmse`, `cosine_sim` |
 
-### 3. Unique Value Ratio
-
-Fraction of unique values. Very low ratio = constant or highly quantized.
-
-```python
-for name, info in result.tensors.items():
-    if info.unique_ratio < 0.01:
-        print(f"⚠ {name}: Only {info.unique_ratio*100:.2f}% unique values")
-```
-
-### 4. Statistical Summary
-
-```python
-for name, info in result.tensors.items():
-    print(f"{name}:")
-    print(f"  Shape: {info.shape}")
-    print(f"  Mean: {info.mean:.4f}, Std: {info.std:.4f}")
-    print(f"  Range: [{info.min_val:.4f}, {info.max_val:.4f}]")
-    print(f"  Entropy: {info.entropy:.4f}")
-    print(f"  Unique: {info.unique_ratio:.4f}")
-```
-
-## Compare Two Models
-
-```python
-diff = scanner.compare_weights("model_a.safetensors", "model_b.safetensors")
-
-print(f"Only in A: {diff['only_in_1']}")
-print(f"Only in B: {diff['only_in_2']}")
-print(f"Common: {len(diff['common_keys'])}")
-
-for key, d in diff['differences'].items():
-    if d['mean_abs_diff'] > 1e-4:
-        print(f"{key}:")
-        print(f"  Mean abs diff: {d['mean_abs_diff']:.2e}")
-        print(f"  Max abs diff: {d['max_abs_diff']:.2e}")
-        print(f"  Cosine sim: {d['cosine_sim']:.6f}")
-        print(f"  RMSE: {d['rmse']:.2e}")
-```
-
-## Detecting Synthetic vs Trained Weights
-
-```python
-# Trained weights typically have:
-# - Higher entropy (> 5.0 for most layers)
-# - Higher unique ratio (> 0.5 for weights, ~0.0 for biases)
-# - Non-zero std
-# - Mean close to 0 (for centered init)
-
-# Synthetic/random weights typically have:
-# - Lower entropy (deterministic patterns)
-# - Very low unique ratio for biases/ln
-# - Exact zeros for constant tensors
-
-result = scanner.scan_file("unknown_weights.safetensors")
-
-synthetic_indicators = 0
-for name, info in result.tensors.items():
-    if info.entropy < 2.0:
-        synthetic_indicators += 1
-    if "bias" in name and info.unique_ratio < 0.001:
-        synthetic_indicators += 1
-    if info.std == 0:
-        synthetic_indicators += 1
-
-if synthetic_indicators > len(result.tensors) * 0.3:
-    print("⚠ Likely synthetic/random weights")
-else:
-    print("✓ Likely trained weights")
-```
-
-## CLI Usage
-
-```bash
-# Basic scan
-weightlab scan model.safetensors
-
-# Verbose (per-tensor details)
-weightlab scan model.safetensors --verbose
-
-# Compare
-weightlab compare model_a.safetensors model_b.safetensors
-```
-
-## Output Format
-
-```json
-{
-  "total_params": 123456789,
-  "total_size_mb": 470.5,
-  "tensors": {
-    "layer.0.weight": {
-      "shape": [768, 768],
-      "dtype": "torch.float32",
-      "mean": 0.0012,
-      "std": 0.0234,
-      "entropy": 8.5432,
-      "unique_ratio": 0.9876
-    }
-  },
-  "duplicate_tensors": [["ln1.weight", "ln2.weight"]],
-  "suspicious_patterns": [
-    "layer.0.bias: Zero standard deviation - constant tensor"
-  ]
-}
-```
+Tensors with the same name need the same shape.

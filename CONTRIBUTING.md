@@ -1,10 +1,10 @@
 # Contributing to WeightLab AI
 
-Thank you for your interest in contributing! This document outlines the process for contributing to WeightLab AI.
+Thank you for helping. This page explains how to make a change and send it.
 
 ## Code of Conduct
 
-By participating, you agree to uphold our [Code of Conduct](CODE_OF_CONDUCT.md). Please be respectful and inclusive.
+Be respectful. Discuss the work, not the person.
 
 ## How to Contribute
 
@@ -283,9 +283,10 @@ We follow [Semantic Versioning](https://semver.org/):
 2. Bump version in `pyproject.toml` and `weightlab/__init__.py`
 3. Create release branch
 4. Run full test suite
-5. Build and publish to PyPI
-6. Create GitHub release
-7. Update documentation site
+5. Push a `v*` tag. The release workflow builds the package and creates the GitHub release
+
+The package is not published to PyPI: the name `weightlab` belongs to another
+project there. Publishing needs a new name first.
 
 ## Getting Help
 
@@ -296,8 +297,7 @@ We follow [Semantic Versioning](https://semver.org/):
 ## Recognition
 
 Contributors are recognized in:
-- `CONTRIBUTORS.md`
 - Release notes
 - Documentation
 
-Thank you for contributing to WeightLab AI! 🚀
+Thank you for contributing to WeightLab AI.
