@@ -2,25 +2,24 @@
 """
 Tests for visualization.py - Weight visualization.
 """
+import json
 import os
+import re
 import tempfile
 
 import pytest
 import torch
 
-from weightlab.visualization import WeightVisualizer
+from weightlab.visualization import WeightVisualizer, main
 
 
 class TestWeightVisualizer:
     """Tests for WeightVisualizer."""
 
-    def setup_method(self):
-        self.viz = WeightVisualizer(output_dir="./test_viz_output")
-
-    def teardown_method(self):
-        import shutil
-        if os.path.exists("./test_viz_output"):
-            shutil.rmtree("./test_viz_output")
+    @pytest.fixture(autouse=True)
+    def setup_viz(self, tmp_path):
+        self.out = tmp_path / "viz"
+        self.viz = WeightVisualizer(output_dir=str(self.out))
 
     def test_plot_weight_distribution(self):
         """Test weight distribution plotting."""
@@ -31,7 +30,7 @@ class TestWeightVisualizer:
 
         self.viz.plot_weight_distribution(weights, title="Test", save_name="test_dist.png")
 
-        assert os.path.exists("./test_viz_output/test_dist.png")
+        assert (self.out / "test_dist.png").exists()
 
     def test_plot_weight_distribution_with_filter(self):
         """Test weight distribution plotting with layer filter."""
@@ -48,7 +47,7 @@ class TestWeightVisualizer:
             layers_filter=["layer1.weight", "output.weight"]
         )
 
-        assert os.path.exists("./test_viz_output/test_filtered.png")
+        assert (self.out / "test_filtered.png").exists()
 
     def test_plot_weight_stats_evolution(self):
         """Test weight stats evolution plotting."""
@@ -68,7 +67,7 @@ class TestWeightVisualizer:
 
             self.viz.plot_weight_stats_evolution(tmpdir, save_name="test_evolution.png")
 
-            assert os.path.exists("./test_viz_output/test_evolution.png")
+            assert (self.out / "test_evolution.png").exists()
 
     def test_plot_model_comparison(self):
         """Test model comparison plotting."""
@@ -86,7 +85,7 @@ class TestWeightVisualizer:
 
             self.viz.plot_model_comparison(diff_file, save_name="test_diff.png")
 
-            assert os.path.exists("./test_viz_output/test_diff.png")
+            assert (self.out / "test_diff.png").exists()
 
     def test_plot_training_curves(self):
         """Test training curves plotting."""
@@ -104,7 +103,7 @@ class TestWeightVisualizer:
 
             self.viz.plot_training_curves(state_file, save_name="test_curves.png")
 
-            assert os.path.exists("./test_viz_output/test_curves.png")
+            assert (self.out / "test_curves.png").exists()
 
     def test_plot_quantization_comparison(self):
         """Test quantization comparison plotting."""
@@ -126,7 +125,7 @@ class TestWeightVisualizer:
 
             self.viz.plot_quantization_comparison(quant_file, save_name="test_quant.png")
 
-            assert os.path.exists("./test_viz_output/test_quant.png")
+            assert (self.out / "test_quant.png").exists()
 
     def test_plot_merge_analysis(self):
         """Test merge analysis plotting."""
@@ -146,7 +145,33 @@ class TestWeightVisualizer:
 
             self.viz.plot_merge_analysis(tmpdir, save_name="test_merge.png")
 
-            assert os.path.exists("./test_viz_output/test_merge.png")
+            assert (self.out / "test_merge.png").exists()
+
+
+class TestReportCommand:
+    """Tests for the weightlab-viz entry point."""
+
+    @pytest.mark.parametrize("output", ["report.html", "visualizations/report.html"])
+    def test_report_image_links_resolve(self, tmp_path, output):
+        """Every image in the report must point to an existing file."""
+        for label in ["baseline", "post_merge"]:
+            data = {"step": label, "tensor_stats": {"w": {"entropy": 5.0, "std": 0.1}}}
+            (tmp_path / f"analysis_step_{label}.json").write_text(json.dumps(data))
+
+        main(["--experiment-dir", str(tmp_path), "--output", output])
+
+        report = tmp_path / output
+        sources = re.findall(r'<img src="([^"]+)"', report.read_text())
+        assert sources
+        assert all((report.parent / src).is_file() for src in sources)
+
+    def test_missing_directory_is_a_usage_error(self, tmp_path):
+        """A missing directory exits with a usage error and is not created."""
+        missing = tmp_path / "missing"
+        with pytest.raises(SystemExit) as exc:
+            main(["--experiment-dir", str(missing)])
+        assert exc.value.code == 2
+        assert not missing.exists()
 
 
 if __name__ == "__main__":

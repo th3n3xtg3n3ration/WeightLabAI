@@ -79,10 +79,12 @@ weightlab merge --method slerp --models model_a model_b -o merged
 | `--slerp-t` | 0.5 | Position between the two models |
 | `--dare-prune-ratio` | 0.5 | Share of values dropped |
 | `--ties-trim-ratio` | 0.3 | Share of smallest values trimmed |
+| `--ties-elect-sign` | `sum` | `sum`, `max_freq` |
 | `--dtype` | `float16` | `float16`, `bfloat16`, `float32` |
+| `--eval` | off | Evaluate the merged model |
 
-`slerp` needs exactly two models. For `task_arithmetic` the first model is the
-base.
+`slerp` needs exactly two models. For `dare`, `ties` and `task_arithmetic` the
+first model is the base. See [Merging](merging.md).
 
 ### `quantize`
 
@@ -97,10 +99,12 @@ weightlab quantize --model my_model --method rtn --bits 4 -o quantized
 | `--method` | `rtn` | `rtn`, `gptq`, `awq`, `smoothquant`, `gguf` |
 | `--bits` | 4 | 2, 3, 4 or 8 |
 | `--group-size` | 128 | Values that share one scale |
+| `--sym`, `--no-sym` | on | Symmetric or asymmetric RTN |
 | `--alpha` | 0.5 | SmoothQuant strength |
+| `--eval` | off | Evaluate and compare with the original |
 
-> A model saved with `rtn` does not reload correctly yet. See
-> [Known limits](../README.md#known-limits).
+`rtn` and `smoothquant` save ordinary weights that include the quantization
+error, so the files are not smaller. See [Quantization](quantization.md).
 
 `gptq` and `awq` need the `quantization` extra. `gguf` writes
 `convert_gguf.sh`, which you run in the llama.cpp repository.

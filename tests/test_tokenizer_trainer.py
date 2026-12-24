@@ -16,13 +16,9 @@ from weightlab.tokenizer_trainer import TokenizerTrainer
 class TestTokenizerTrainer:
     """Tests for TokenizerTrainer."""
 
-    def setup_method(self):
-        self.trainer = TokenizerTrainer(output_dir="./test_tokenizer_output")
-
-    def teardown_method(self):
-        import shutil
-        if os.path.exists("./test_tokenizer_output"):
-            shutil.rmtree("./test_tokenizer_output")
+    @pytest.fixture(autouse=True)
+    def setup_trainer(self, tmp_path):
+        self.trainer = TokenizerTrainer(output_dir=str(tmp_path / "tokenizer"))
 
     def test_train_bpe(self):
         """Test BPE tokenizer training."""

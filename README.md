@@ -100,18 +100,17 @@ multi-GPU helpers and plots are available from Python only.
 - **Weight analysis fails on models with tied embeddings.** This includes the
   default `custom` model type and `gpt2`. Use `model_type="llama"` for
   pre-training, otherwise the run stops at the first analysis.
-- **A model saved after RTN does not reload correctly.** Transformers ignores
-  the saved scales, so the reloaded model gives wrong output. Use RTN only for
-  experiments in memory.
+- **RTN and SmoothQuant do not make the saved files smaller.** The result is
+  saved as ordinary weights that include the quantization error.
 - **GGUF is not exported directly.** WeightLab saves the model and writes a
   script that you run in the llama.cpp repository.
-- **SmoothQuant is a simplified version** of the published method.
-- **DARE and TIES work on full weights**, not on the difference from a base
-  model as in the papers. Expect different results.
-- **`measure_model_size()` can report no saving** after RTN or SmoothQuant,
-  because both change the loaded model in place.
-- **`evaluate_quantization()` fails** when it compares with the original model.
-  Pass `compare_fp16=False`.
+- **SmoothQuant is a simplified version** of the published method. It calibrates
+  on random inputs.
+- **DARE and TIES use the first model as the base** and merge the differences
+  from it, so the order of the models matters.
+- **HumanEval runs model-written code.** It uses a separate process with a time
+  limit, which is not a security sandbox. Use a container for models you do not
+  trust.
 
 ## Documentation
 
@@ -124,7 +123,13 @@ multi-GPU helpers and plots are available from Python only.
 | [Weight scanner](docs/modules/weight_scanner.md) | Understand what a scan reports |
 | [Integrity checker](docs/modules/integrity_check.md) | Check files in CI |
 | [Model builder](docs/modules/model_builder.md) | Check weights against an architecture |
+| [Merging](docs/merging.md) | Choose a merge method |
+| [Quantization](docs/quantization.md) | Choose a quantization method |
+| [Evaluation](docs/evaluation.md) | Run benchmarks |
+| [Visualization](docs/visualization.md) | Make plots and HTML reports |
 | [Pre-training](docs/research/pretrain.md) | Train a model and follow its weights |
+| [Tokenizers](docs/research/tokenizer.md) | Train a tokenizer |
+| [Distributed training](docs/research/distributed.md) | Use several GPUs |
 
 ## Contributing
 

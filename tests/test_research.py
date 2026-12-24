@@ -71,14 +71,10 @@ class TestResearchConfig:
 class TestTokenizerTrainer:
     """Tests for TokenizerTrainer."""
 
-    def setup_method(self):
+    @pytest.fixture(autouse=True)
+    def setup_trainer(self, tmp_path):
         from weightlab.tokenizer_trainer import TokenizerTrainer
-        self.trainer = TokenizerTrainer(output_dir="./test_tokenizer_output")
-
-    def teardown_method(self):
-        import shutil
-        if os.path.exists("./test_tokenizer_output"):
-            shutil.rmtree("./test_tokenizer_output")
+        self.trainer = TokenizerTrainer(output_dir=str(tmp_path / "tokenizer"))
 
     def test_train_bpe(self):
         # Create temp corpus with enough data for 1000 vocab
@@ -254,13 +250,10 @@ class TestQuantizationResearcher:
 class TestWeightVisualizer:
     """Tests for WeightVisualizer."""
 
-    def setup_method(self):
-        self.viz = WeightVisualizer(output_dir="./test_viz_output")
-
-    def teardown_method(self):
-        import shutil
-        if os.path.exists("./test_viz_output"):
-            shutil.rmtree("./test_viz_output")
+    @pytest.fixture(autouse=True)
+    def setup_viz(self, tmp_path):
+        self.out = tmp_path / "viz"
+        self.viz = WeightVisualizer(output_dir=str(self.out))
 
     def test_plot_weight_distribution(self):
         weights = {
@@ -270,7 +263,7 @@ class TestWeightVisualizer:
 
         self.viz.plot_weight_distribution(weights, title="Test", save_name="test_dist.png")
 
-        assert os.path.exists("./test_viz_output/test_dist.png")
+        assert (self.out / "test_dist.png").exists()
 
     def test_plot_training_curves(self):
         # Create fake trainer state
@@ -289,7 +282,7 @@ class TestWeightVisualizer:
 
             self.viz.plot_training_curves(state_file, save_name="test_curves.png")
 
-            assert os.path.exists("./test_viz_output/test_curves.png")
+            assert (self.out / "test_curves.png").exists()
 
 
 class TestDistributedConfig:
