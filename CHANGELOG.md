@@ -11,14 +11,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Entropy is now correct: it runs from 0 (constant) to 8 bits (uniform). It was
   computed from densities, so it could be negative and ordinary weights were
   reported as suspicious
+- RTN set all negative weights to zero in symmetric mode, the default
+- RTN failed when a layer's input size was not a multiple of `group_size`
+- RTN and SmoothQuant dropped layer biases and skipped GPT-2's `Conv1D` layers
+- DARE and TIES damaged weights even when merging identical models
+- Linear and Task Arithmetic merged tied weights (such as GPT-2's embeddings) twice
+- SLERP direction was skewed toward the model with larger weights
+- Merging could corrupt integer buffers; a wrong number of weights is now an error
+- The FP16 baseline was the already quantized model, and comparing against it crashed
+- `weightlab merge --eval` did nothing
+- GPTQ and AWQ received a model object instead of a path; GGUF used a removed script
+- HumanEval marked correct solutions as failed when the prompt imported a name such as
+  `List`; scores from earlier versions may be too low
+- `weightlab-viz` no longer crashes on start; it now parses its command-line options
+- Plots now display in the HTML report instead of showing as broken images
 
 ### Changed
 - Documentation rewritten in plain language and checked against the code. Links
   to pages that never existed are gone, and incomplete features are listed under
   "Known limits" in the README
+- HumanEval solutions now run in a separate process with a time limit and without the
+  parent's environment variables
+- DARE and TIES treat the first model as the base and merge differences from it
+- `weightlab quantize` saves weights that load with `from_pretrained`, and accepts `--no-sym`
+- SmoothQuant quantizes activations with one scale per tensor instead of one per channel
 
 ### Added
 - Command reference (`docs/cli.md`)
+- Guides for merging, quantization, evaluation, visualization, tokenizers and
+  distributed training
 
 ## [0.2.0] - 2026-12-06
 

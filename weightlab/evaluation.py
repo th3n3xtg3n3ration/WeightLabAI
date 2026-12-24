@@ -6,6 +6,10 @@ Standard benchmarks: Perplexity, MMLU, GSM8K, HumanEval, TruthfulQA, etc.
 import json
 import os
 import re
+import signal
+import subprocess
+import sys
+import tempfile
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -484,7 +488,7 @@ class EvaluationHarness:
 
             # Execute generated code with test
             full_code = prompt + generated
-            if self._check_humaneval(full_code, item["test"]):
+            if self._check_humaneval(full_code, item["test"], item["entry_point"]):
                 pass_at_1 += 1
             total += 1
 
@@ -496,60 +500,59 @@ class EvaluationHarness:
 
         return result
 
-    def _check_humaneval(self, code: str, test: str) -> bool:
-        """Execute HumanEval test in a sandboxed environment.
-        
-        Runs the generated code + test in an isolated namespace, calls the check
-        function with the candidate function, and returns whether all assertions pass.
+    def _check_humaneval(
+        self, code: str, test: str, entry_point: str, timeout: float = 10.0
+    ) -> bool:
+        """Run a HumanEval solution and its test in a separate Python process.
+
+        The process gets a temporary working directory, a time limit, and an environment
+        without the parent's variables (such as API keys). This contains crashes, exits and
+        infinite loops, but it is not a security sandbox: the code can still reach the
+        user's files and the network.
         """
-        import signal
+        with tempfile.TemporaryDirectory() as tmp:
+            # The marker is written last, so an early exit with status 0 is not a pass.
+            marker = Path(tmp).resolve() / "passed"
+            script = Path(tmp) / "solution.py"
+            script.write_text(
+                f"{code}\n\n{test}\n\ncheck({entry_point})\n"
+                f"__import__('pathlib').Path({str(marker)!r}).touch()\n",
+                encoding="utf-8",
+                errors="replace",
+            )
 
-        class TimeoutException(Exception):
-            pass
+            env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT") if k in os.environ}
+            env.update({"HOME": tmp, "TMPDIR": tmp, "TEMP": tmp, "TMP": tmp})
 
-        def timeout_handler(signum, frame):
-            raise TimeoutException("Execution timed out")
-
-        # Set timeout (only works on Unix)
-        old_handler = signal.signal(signal.SIGALRM, timeout_handler) if hasattr(signal, 'SIGALRM') else None
-        if hasattr(signal, 'SIGALRM'):
-            signal.alarm(10)  # 10 second timeout
-
-        try:
-            # Create isolated namespace
-            namespace = {}
-
-            # Execute the generated code (function definition)
-            exec(code, namespace)
-
-            # Execute the test code (defines check(candidate))
-            exec(test, namespace)
-
-            # Get the entry point function name from the test
-            # HumanEval tests typically have: def check(candidate): ... check(entry_point)
-            # We need to find the function that was defined in the generated code
-            candidate_func = None
-            for name, obj in namespace.items():
-                if callable(obj) and not name.startswith('_') and name != 'check':
-                    candidate_func = obj
-                    break
-
-            if candidate_func is None:
+            process = subprocess.Popen(
+                [sys.executable, "-I", str(script)],
+                cwd=tmp,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            try:
+                returncode = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
                 return False
+            finally:
+                self._kill_process_group(process)
 
-            # Call the check function with our candidate
-            if 'check' in namespace:
-                namespace['check'](candidate_func)
+            return returncode == 0 and marker.exists()
 
-            # If we reach here without exception, test passed
-            return True
-        except Exception:
-            # Any exception means test failed
-            return False
-        finally:
-            if hasattr(signal, 'SIGALRM'):
-                signal.alarm(0)
-                signal.signal(signal.SIGALRM, old_handler)
+    @staticmethod
+    def _kill_process_group(process: subprocess.Popen) -> None:
+        """Stop a process and, on POSIX, any children it left running."""
+        if hasattr(os, "killpg"):
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass  # The group is already gone
+        if process.poll() is None:
+            process.kill()
+        process.wait()
 
     @torch.no_grad()
     def evaluate_truthfulqa(

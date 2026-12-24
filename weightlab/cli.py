@@ -126,8 +126,7 @@ def cmd_merge(args):
     # Optional evaluation
     if args.eval:
         print("Evaluating merged model...")
-        # Quick eval - just check it loads
-        print(f"Merged model saved to {args.output}")
+        merger.evaluate_merged(merged)
 
 
 def cmd_quantize(args):
@@ -147,17 +146,14 @@ def cmd_quantize(args):
 
     researcher = QuantizationResearcher(config)
     researcher.load_model(args.model)
-    quantized = researcher.quantize()
+    researcher.quantize()
+    researcher.save_quantized(args.output)
+    print(f"Quantized model saved to {args.output}")
 
     if args.eval:
         print("Evaluating quantized model...")
         results = researcher.evaluate_quantization()
         print(f"Results: {json.dumps(results, indent=2)}")
-
-    # Save quantized model
-    quantized.save_pretrained(args.output)
-    researcher.tokenizer.save_pretrained(args.output)
-    print(f"Quantized model saved to {args.output}")
 
 
 def cmd_eval(args):
@@ -288,7 +284,7 @@ def main():
     p_quant.add_argument("--method", choices=["rtn", "gptq", "awq", "smoothquant", "gguf"], default="rtn")
     p_quant.add_argument("--bits", type=int, default=4, help="Quantization bits (2, 3, 4, 8)")
     p_quant.add_argument("--group-size", type=int, default=128)
-    p_quant.add_argument("--sym", action="store_true", default=True, help="Symmetric quantization")
+    p_quant.add_argument("--sym", action=argparse.BooleanOptionalAction, default=True, help="Symmetric quantization")
     p_quant.add_argument("--dtype", choices=["float16", "float32", "bfloat16"], default="float16")
     p_quant.add_argument("--output", "-o", required=True, help="Output directory")
     p_quant.add_argument("--alpha", type=float, default=0.5, help="SmoothQuant alpha")

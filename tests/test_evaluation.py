@@ -11,6 +11,7 @@ pytest.importorskip("transformers", reason="transformers not installed")
 
 from unittest.mock import MagicMock, patch
 import json
+import time
 
 from weightlab.evaluation import APIClient, EvalConfig, EvaluationHarness
 
@@ -91,6 +92,71 @@ class TestEvaluationHarness:
         assert harness.api_client is not None
         with pytest.raises(ValueError, match="local model"):
             harness.evaluate_perplexity()
+
+
+class TestHumanEvalExecution:
+    """Tests for running HumanEval solutions in a separate process."""
+
+    TEST = "def check(candidate):\n    assert candidate([1, 2]) == 3\n"
+
+    def check(self, code, timeout=10.0):
+        harness = EvaluationHarness(EvalConfig(model_path="x", device="cpu"))
+        return harness._check_humaneval(code, self.TEST, "add", timeout=timeout)
+
+    @pytest.mark.parametrize(
+        "code, expected",
+        [
+            ("def add(x):\n    return sum(x)\n", True),
+            # Imported names and helpers must not be mistaken for the solution
+            ("from typing import List\ndef add(x: List[int]):\n    return sum(x)\n", True),
+            ("def helper(x):\n    return 0\ndef add(x):\n    return sum(x)\n", True),
+            ("def add(x):\n    return 0\n", False),
+            ("def add(x:\n", False),
+            ("def other(x):\n    return sum(x)\n", False),
+            # Exiting early must neither pass nor stop the evaluation
+            ("import sys\nsys.exit(0)\n", False),
+            ("import os\nos._exit(0)\n", False),
+        ],
+    )
+    def test_result(self, code, expected):
+        assert self.check(code) is expected
+
+    def test_infinite_loop_times_out(self):
+        start = time.monotonic()
+        assert self.check("while True:\n    pass\n", timeout=1.0) is False
+        assert time.monotonic() - start < 8
+
+    def test_environment_is_not_inherited(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "test-value")
+        code = (
+            "import os\nassert 'OPENAI_API_KEY' not in os.environ\n"
+            "def add(x):\n    return sum(x)\n"
+        )
+        assert self.check(code) is True
+
+    def test_leftover_child_is_killed(self, tmp_path):
+        """A background child must not outlive the check."""
+        late = tmp_path / "late"
+        child = f"import time, pathlib; time.sleep(2); pathlib.Path({str(late)!r}).touch()"
+        code = (
+            f"import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', {child!r}])\n"
+            "def add(x):\n    return sum(x)\n"
+        )
+        assert self.check(code) is True
+        time.sleep(3)
+        assert not late.exists()
+
+    def test_evaluate_humaneval_uses_entry_point(self):
+        item = {
+            "prompt": "from typing import List\ndef add(x: List[int]):\n",
+            "test": self.TEST,
+            "entry_point": "add",
+        }
+        harness = EvaluationHarness(EvalConfig(model_path="x", device="cpu"))
+        with patch("weightlab.evaluation.load_dataset", return_value=[item]), patch.object(
+            harness, "generate_text", return_value="    return sum(x)\n"
+        ):
+            assert harness.evaluate_humaneval() == {"pass_at_1": 1.0, "total": 1}
 
 
 if __name__ == "__main__":

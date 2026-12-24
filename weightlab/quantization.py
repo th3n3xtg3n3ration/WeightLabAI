@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """
 Quantization Research for WeightLab
-PTQ (Post-Training Quantization), QAT (Quantization-Aware Training), GPTQ, AWQ, GGUF
+PTQ (Post-Training Quantization): RTN, SmoothQuant, GPTQ, AWQ, GGUF export
 """
+import copy
 import json
+import shlex
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import torch
 import torch.nn as nn
@@ -18,12 +21,13 @@ from transformers import (
     AutoModelForSeq2SeqLM,
     AutoTokenizer,
 )
+from transformers.pytorch_utils import Conv1D
 
 
 @dataclass
 class QuantConfig:
     """Configuration for quantization."""
-    method: str = "gptq"  # gptq, awq, rtn, smoothquant, qat, gguf
+    method: str = "gptq"  # gptq, awq, rtn, smoothquant, gguf
     bits: int = 4  # 2, 3, 4, 8
     group_size: int = 128
     sym: bool = True
@@ -56,6 +60,7 @@ class QuantizationResearcher:
         self.config = config
         self.device = torch.device(config.device)
         self.model = None
+        self.model_path = None
         self.tokenizer = None
         self.quantized_model = None
         self.results = {}
@@ -67,6 +72,7 @@ class QuantizationResearcher:
         torch_dtype = dtype_map.get(self.config.dtype, torch.float16)
 
         print(f"Loading model from {model_path}...")
+        self.model_path = model_path
 
         model_cls_map = {
             "causal": AutoModelForCausalLM,
@@ -115,7 +121,7 @@ class QuantizationResearcher:
         print(f"RTN Quantization: {self.config.bits}-bit, group_size={self.config.group_size}")
 
         self.quantized_model = rtn_quantize(
-            self.model,
+            copy.deepcopy(self.model),  # keep the original as the baseline
             bits=self.config.bits,
             group_size=self.config.group_size,
             sym=self.config.sym
@@ -143,33 +149,36 @@ class QuantizationResearcher:
             true_sequential=True
         )
 
-        # Prepare calibration data
-        from datasets import load_dataset
-        dataset = load_dataset(self.config.gptq_dataset, "wikitext-2-raw-v1", split="train")
-        dataset = dataset.shuffle(seed=42).select(range(self.config.gptq_samples))
-
-        def tokenize_fn(examples):
-            return self.tokenizer(
-                examples["text"],
-                truncation=True,
-                max_length=self.config.gptq_seqlen,
-                padding="max_length",
-                return_tensors="pt"
+        texts = self._calibration_texts(self.config.gptq_dataset, self.config.gptq_samples)
+        calibration_data = [
+            dict(
+                self.tokenizer(
+                    text, truncation=True, max_length=self.config.gptq_seqlen, return_tensors="pt"
+                )
             )
+            for text in texts
+        ]
 
-        calibration_data = dataset.map(tokenize_fn, batched=True, remove_columns=["text"])
-        calibration_data.set_format(type="torch", columns=["input_ids", "attention_mask"])
-
-        # Quantize
         self.quantized_model = AutoGPTQForCausalLM.from_pretrained(
-            self.config.model_path if hasattr(self.config, 'model_path') else self.model,
-            quantize_config=quantize_config,
-            device_map="auto"
+            self.model_path, quantize_config=quantize_config, trust_remote_code=True
         )
-
         self.quantized_model.quantize(calibration_data)
 
         return self.quantized_model
+
+    @staticmethod
+    def _calibration_texts(dataset_name: str, num_samples: int) -> List[str]:
+        """Return up to num_samples non-empty texts from the calibration dataset."""
+        from datasets import load_dataset
+
+        dataset = load_dataset(dataset_name, "wikitext-2-raw-v1", split="train").shuffle(seed=42)
+        texts = []
+        for item in dataset:
+            if len(texts) >= num_samples:
+                break
+            if item["text"].strip():
+                texts.append(item["text"])
+        return texts
 
     def _quantize_awq(self) -> AutoModelForCausalLM:
         """AWQ Quantization (requires autoawq)."""
@@ -188,23 +197,18 @@ class QuantizationResearcher:
             "version": "GEMM"
         }
 
-        # Calibration data
-        from datasets import load_dataset
-        dataset = load_dataset(self.config.awq_dataset, "wikitext-2-raw-v1", split="train")
-        dataset = dataset.shuffle(seed=42).select(range(self.config.awq_samples))
+        texts = self._calibration_texts(self.config.awq_dataset, self.config.awq_samples)
 
-        calib_data = []
-        for item in dataset:
-            tokens = self.tokenizer(item["text"], truncation=True, max_length=self.config.awq_seqlen, return_tensors="pt")
-            calib_data.append(tokens.input_ids)
-
-        # Quantize
         self.quantized_model = AutoAWQForCausalLM.from_pretrained(
-            self.model,
-            **quant_config
+            self.model_path, trust_remote_code=True
         )
-
-        self.quantized_model.quantize(calib_data)
+        self.quantized_model.quantize(
+            self.tokenizer,
+            quant_config=quant_config,
+            calib_data=texts,
+            max_calib_samples=self.config.awq_samples,
+            max_calib_seq_len=self.config.awq_seqlen,
+        )
 
         return self.quantized_model
 
@@ -213,10 +217,8 @@ class QuantizationResearcher:
 
         print(f"SmoothQuant: W{self.config.bits}A{self.config.bits}, alpha={self.config.smoothquant_alpha}")
 
-        # This is a simplified version - real SmoothQuant needs per-channel scaling
-
         self.quantized_model = smoothquant_quantize(
-            self.model,
+            copy.deepcopy(self.model),  # keep the original as the baseline
             bits=self.config.bits,
             alpha=self.config.smoothquant_alpha
         )
@@ -225,6 +227,11 @@ class QuantizationResearcher:
 
     def _quantize_gguf(self) -> AutoModelForCausalLM:
         """GGUF quantization for llama.cpp compatibility."""
+
+        quant_types = {2: "Q2_K", 3: "Q3_K_M", 4: "Q4_K_M", 5: "Q5_K_M", 6: "Q6_K", 8: "Q8_0"}
+        quant_type = quant_types.get(self.config.bits)
+        if quant_type is None:
+            raise ValueError(f"GGUF supports {sorted(quant_types)} bits, got {self.config.bits}")
 
         print(f"GGUF Export: {self.config.bits}-bit")
 
@@ -235,12 +242,15 @@ class QuantizationResearcher:
         self.model.save_pretrained(output_dir, safe_serialization=True)
         self.tokenizer.save_pretrained(output_dir)
 
-        # Generate conversion command
+        # Generate conversion commands
+        gguf_dir = Path(self.config.output_dir).resolve()
+        source = shlex.quote(str(output_dir.resolve()))
+        f16_file = shlex.quote(str(gguf_dir / "model-f16.gguf"))
+        quant_file = shlex.quote(str(gguf_dir / f"model-{quant_type}.gguf"))
         cmd = f"""
-# Convert to GGUF (run in llama.cpp repo)
-python convert.py {output_dir} \\
-    --outfile {self.config.output_dir}/model.q{self.config.bits}_K.gguf \\
-    --outtype q{self.config.bits}_K
+# Convert to GGUF, then quantize (run in a built llama.cpp repo)
+python convert_hf_to_gguf.py {source} --outfile {f16_file} --outtype f16
+./build/bin/llama-quantize {f16_file} {quant_file} {quant_type}
 """
         with open(Path(self.config.output_dir) / "convert_gguf.sh", "w") as f:
             f.write(cmd)
@@ -251,6 +261,51 @@ python convert.py {output_dir} \\
         self.quantized_model = self.model  # Return original for evaluation
         return self.quantized_model
 
+    def save_quantized(self, output_dir: str = None) -> str:
+        """Save the quantized model so that it can be loaded with from_pretrained.
+
+        RTN and SmoothQuant results are saved as ordinary weights that include the
+        quantization error, so the files are not smaller. SmoothQuant's activation
+        quantization is not saved.
+        """
+        if self.quantized_model is None:
+            raise ValueError("Call quantize() before saving")
+
+        output_dir = str(output_dir or self.config.output_dir)
+        if hasattr(self.quantized_model, "save_quantized"):  # GPTQ and AWQ wrappers
+            self.quantized_model.save_quantized(output_dir)
+        else:
+            model = self.model
+            if self.quantized_model is not self.model:
+                model = copy.deepcopy(self.model)
+                with torch.no_grad():
+                    for name, module in self.quantized_model.named_modules():
+                        if isinstance(module, (QuantizedLinear, SmoothQuantLinear)):
+                            target = model.get_submodule(name)
+                            weight = module.dequantized_weight()
+                            target.weight.copy_(weight.t() if isinstance(target, Conv1D) else weight)
+            model.save_pretrained(output_dir)
+        self.tokenizer.save_pretrained(output_dir)
+        return output_dir
+
+    def _evaluate(self, name: str, tasks: List[str], model=None, model_path: str = "") -> Dict:
+        """Evaluate a model in memory, or load it from model_path if none is given."""
+        from weightlab.evaluation import EvalConfig, EvaluationHarness
+
+        harness = EvaluationHarness(EvalConfig(
+            model_path=model_path,
+            tasks=tasks,
+            device=self.config.device,
+            dtype=self.config.dtype,
+            output_dir=str(Path(self.config.output_dir) / f"eval_{name}")
+        ))
+        if model is not None:
+            harness.model = model.eval()
+            harness.tokenizer = copy.deepcopy(self.tokenizer)
+            harness.tokenizer.padding_side = "left"
+        harness.run_all()
+        return harness.results
+
     def evaluate_quantization(
         self,
         eval_tasks: List[str] = None,
@@ -258,47 +313,24 @@ python convert.py {output_dir} \\
     ) -> Dict[str, Any]:
         """Evaluate quantized model vs FP16 baseline."""
 
-        from weightlab.evaluation import EvalConfig, EvaluationHarness
-
+        if self.config.method.lower() == "gguf":
+            raise ValueError("GGUF models are quantized by llama.cpp; evaluate them there")
         if self.quantized_model is None:
             self.quantize()
 
-        # Save quantized model temporarily
-        temp_dir = Path(self.config.output_dir) / "temp_quantized"
-        temp_dir.mkdir(parents=True, exist_ok=True)
-        self.quantized_model.save_pretrained(temp_dir)
-        self.tokenizer.save_pretrained(temp_dir)
-
+        tasks = eval_tasks or ["perplexity", "mmlu"]
         results = {"quantized": {}, "fp16": {}}
 
-        # Evaluate quantized
         print("Evaluating quantized model...")
-        config = EvalConfig(
-            model_path=str(temp_dir),
-            tasks=eval_tasks or ["perplexity", "mmlu"],
-            device=self.config.device,
-            dtype=self.config.dtype,
-            output_dir=str(Path(self.config.output_dir) / "eval_quantized")
-        )
+        if hasattr(self.quantized_model, "save_quantized"):  # GPTQ and AWQ wrappers
+            path = self.save_quantized(str(Path(self.config.output_dir) / "temp_quantized"))
+            results["quantized"] = self._evaluate("quantized", tasks, model_path=path)
+        else:
+            results["quantized"] = self._evaluate("quantized", tasks, model=self.quantized_model)
 
-        harness = EvaluationHarness(config)
-        harness.run_all()
-        results["quantized"] = harness.results
-
-        # Evaluate FP16 baseline
         if compare_fp16 and self.model is not None:
             print("Evaluating FP16 baseline...")
-            fp16_dir = Path(self.config.output_dir) / "temp_fp16"
-            fp16_dir.mkdir(parents=True, exist_ok=True)
-            self.model.save_pretrained(fp16_dir)
-            self.tokenizer.save_pretrained(fp16_dir)
-
-            config.model_path = str(fp16_dir)
-            config.output_dir = str(Path(self.config.config.output_dir) / "eval_fp16")
-
-            harness_fp16 = EvaluationHarness(config)
-            harness_fp16.run_all()
-            results["fp16"] = harness_fp16.results
+            results["fp16"] = self._evaluate("fp16", tasks, model=self.model)
 
         # Compare
         self._compare_results(results)
@@ -334,22 +366,15 @@ python convert.py {output_dir} \\
         print("=" * 60)
 
     def measure_model_size(self) -> Dict[str, float]:
-        """Measure model size before/after quantization."""
+        """Compare the size of the weights before and after quantization.
 
+        RTN and SmoothQuant weights are counted at their nominal bit width, as if packed.
+        """
+        if self.quantized_model is None:
+            raise ValueError("Call quantize() before measuring the model size")
 
-        # FP16 size
-        fp16_dir = Path(self.config.output_dir) / "temp_fp16"
-        fp16_dir.mkdir(parents=True, exist_ok=True)
-        self.model.save_pretrained(fp16_dir)
-
-        fp16_size = sum(f.stat().st_size for f in fp16_dir.rglob("*.safetensors")) / (1024**3)
-
-        # Quantized size
-        quant_dir = Path(self.config.output_dir) / "temp_quantized"
-        quant_dir.mkdir(parents=True, exist_ok=True)
-        self.quantized_model.save_pretrained(quant_dir)
-
-        quant_size = sum(f.stat().st_size for f in quant_dir.rglob("*.safetensors")) / (1024**3)
+        fp16_size = _weight_bytes(self.model) / (1024**3)
+        quant_size = _weight_bytes(self.quantized_model) / (1024**3)
 
         compression = fp16_size / quant_size if quant_size > 0 else 0
 
@@ -365,252 +390,254 @@ python convert.py {output_dir} \\
         return size_info
 
 
+def _weight_bytes(model: nn.Module) -> float:
+    """Total size of a model's tensors, counting shared tensors once."""
+    total = 0.0
+    seen = set()
+    for module in model.modules():
+        tensors = [*module.named_parameters(recurse=False), *module.named_buffers(recurse=False)]
+        for name, tensor in tensors:
+            if id(tensor) in seen:
+                continue
+            seen.add(id(tensor))
+            if name == "weight" and isinstance(module, (QuantizedLinear, SmoothQuantLinear)):
+                total += tensor.numel() * module.bits / 8
+            else:
+                total += tensor.numel() * tensor.element_size()
+    return total
+
+
 # Lightweight quantization kernels (no external deps)
+def _check_bits(bits: int) -> None:
+    if not 2 <= bits <= 8:
+        raise ValueError(f"bits must be between 2 and 8, got {bits}")
+
+
+def _quantizable_layers(model: nn.Module) -> List[Tuple[str, nn.Module]]:
+    """List linear layers, skipping those that share their weight with an embedding.
+
+    A tied output head is skipped because the embedding keeps the full-precision weight anyway.
+    """
+    embeddings = {id(m.weight) for m in model.modules() if isinstance(m, nn.Embedding)}
+    return [
+        (name, module)
+        for name, module in model.named_modules()
+        if name and isinstance(module, (nn.Linear, Conv1D)) and id(module.weight) not in embeddings
+    ]
+
+
+def _linear_weight(module: nn.Module) -> torch.Tensor:
+    """Return the weight as [out_features, in_features]; GPT-2's Conv1D stores it transposed."""
+    weight = module.weight.data
+    return weight.t() if isinstance(module, Conv1D) else weight
+
+
+def _replace_module(model: nn.Module, name: str, new_module: nn.Module) -> None:
+    parent_name, _, child_name = name.rpartition(".")
+    setattr(model.get_submodule(parent_name), child_name, new_module)
+
+
+class QuantizedLinear(nn.Module):
+    """Linear layer with group-wise quantized weights, dequantized on the fly (research only)."""
+
+    def __init__(self, weight, scale, zero_point, bits, group_size, bias=None):
+        super().__init__()
+        self.register_buffer("weight", weight)  # int8 [out_features, in_features]
+        self.register_buffer("scale", scale)  # [out_features, num_groups]
+        self.register_buffer("zero_point", zero_point)  # int8 [out_features, num_groups]
+        self.register_buffer("bias", bias)
+        self.bits = bits
+        self.group_size = group_size
+        self.out_features, self.in_features = weight.shape
+
+    def _per_weight(self, values: torch.Tensor) -> torch.Tensor:
+        """Expand one value per group to one value per weight."""
+        expanded = values.float().repeat_interleave(self.group_size, dim=1)
+        return expanded[:, : self.in_features]
+
+    def dequantized_weight(self) -> torch.Tensor:
+        return (self.weight.float() - self._per_weight(self.zero_point)) * self._per_weight(
+            self.scale
+        )
+
+    def forward(self, x):
+        return F.linear(x, self.dequantized_weight().to(x.dtype), self.bias)
+
+
+class SmoothQuantLinear(nn.Module):
+    """Linear layer with smoothed int8 weights and dynamically quantized inputs."""
+
+    def __init__(self, weight, w_scale, x_scale, bits, bias=None):
+        super().__init__()
+        self.register_buffer("weight", weight)  # int8 [out_features, in_features]
+        self.register_buffer("w_scale", w_scale)  # [out_features, 1]
+        self.register_buffer("x_scale", x_scale)  # [in_features]
+        self.register_buffer("bias", bias)
+        self.bits = bits
+        self.out_features, self.in_features = weight.shape
+
+    def dequantized_weight(self) -> torch.Tensor:
+        """Weight for unscaled inputs. Activation quantization is not represented."""
+        return self.weight.float() * self.w_scale.float() * self.x_scale.float()
+
+    def forward(self, x):
+        qmax = 2 ** (self.bits - 1) - 1
+        # float32 avoids overflow when a scaling factor is large
+        x_scaled = x.float() * self.x_scale.float()
+        # One scale for the whole tensor: smoothing exists to make this accurate
+        step = x_scaled.abs().amax().clamp(min=1e-8) / qmax
+        x_dq = torch.round(x_scaled / step).clamp(-qmax, qmax) * step
+
+        bias = self.bias.float() if self.bias is not None else None
+        out = F.linear(x_dq, self.weight.float() * self.w_scale.float(), bias)
+        return out.to(x.dtype)
+
+
 def rtn_quantize(model, bits: int = 4, group_size: int = 128, sym: bool = True):
-    """Simple Round-To-Nearest quantization."""
+    """Simple Round-To-Nearest quantization. Replaces the model's linear layers in place."""
 
-    class QuantizedLinear(nn.Module):
-        def __init__(self, weight, scale, zero_point, bits, group_size):
-            super().__init__()
-            self.register_buffer("weight", weight)  # quantized weight [out_features, in_features]
-            self.register_buffer("scale", scale)    # [out_features, num_groups, 1]
-            self.register_buffer("zero_point", zero_point)  # [out_features, num_groups, 1]
-            self.bits = bits
-            self.group_size = group_size
-            self.in_features = weight.shape[1]
-            self.out_features = weight.shape[0]
-            self.num_groups = (self.in_features + group_size - 1) // group_size
+    _check_bits(bits)
+    if group_size < 1:
+        raise ValueError(f"group_size must be positive, got {group_size}")
 
-        def forward(self, x):
-            # Dequantize on the fly (slow, for research only)
-            # weight: [out_features, in_features]
-            # scale/zero_point: [out_features, num_groups, 1]
+    for name, module in _quantizable_layers(model):
+        weight = _linear_weight(module).float()
+        out_features, in_features = weight.shape
 
-            # Pad weight if needed to make it divisible by group_size
-            pad_size = self.num_groups * self.group_size - self.in_features
-            if pad_size > 0:
-                weight_padded = F.pad(self.weight, (0, pad_size), value=0)
-            else:
-                weight_padded = self.weight
+        # Zero padding makes the last group full; it does not change the group's range
+        padded = F.pad(weight, (0, -in_features % group_size))
+        grouped = padded.view(out_features, -1, group_size)
 
-            # Reshape weight to groups: [out_features, num_groups, group_size]
-            w_grouped = weight_padded.view(self.out_features, self.num_groups, self.group_size)
-            # scale/zero_point: [out_features, num_groups, 1] -> [out_features, num_groups, group_size]
-            scale_expanded = self.scale.expand(-1, -1, self.group_size)
-            zp_expanded = self.zero_point.expand(-1, -1, self.group_size)
+        qmin, qmax = -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
+        if sym:
+            qmin = -qmax
+            scale = grouped.abs().amax(dim=2, keepdim=True) / qmax
+            scale = torch.where(scale > 0, scale, torch.ones_like(scale))
+            zero_point = torch.zeros_like(scale)
+        else:
+            # The range must include 0 so that the zero point fits in the integer range
+            min_val = grouped.amin(dim=2, keepdim=True).clamp(max=0)
+            max_val = grouped.amax(dim=2, keepdim=True).clamp(min=0)
+            scale = (max_val - min_val) / (qmax - qmin)
+            scale = torch.where(scale > 0, scale, torch.ones_like(scale))
+            zero_point = torch.round(qmin - min_val / scale).clamp(qmin, qmax)
 
-            # Dequantize: (weight - zp) * scale
-            w_dequant = (w_grouped.float() - zp_expanded.float()) * scale_expanded.float()
+        quantized = torch.round(grouped / scale + zero_point).clamp(qmin, qmax)
+        quantized = quantized.view(out_features, -1)[:, :in_features]
 
-            # Flatten back to [out_features, in_features] (remove padding)
-            w_dequant = w_dequant.view(self.out_features, -1)[:, :self.in_features]
+        bias = module.bias.data.clone() if module.bias is not None else None
+        _replace_module(model, name, QuantizedLinear(
+            quantized.to(torch.int8).contiguous(),
+            scale.squeeze(2),
+            zero_point.squeeze(2).to(torch.int8),
+            bits,
+            group_size,
+            bias,
+        ))
 
-            return F.linear(x, w_dequant.to(x.dtype))
+    return model
 
-    quantized_model = model
 
-    for name, module in model.named_modules():
-        if isinstance(module, nn.Linear):
-            weight = module.weight.data
+def _collect_activation_max(model, layers, num_samples: int) -> Dict[str, torch.Tensor]:
+    """Run random inputs through the model and record the largest input per channel."""
+    activations_max = {}
 
-            # Group quantization PER OUTPUT FEATURE
-            orig_shape = weight.shape
-            out_features, in_features = orig_shape
-            num_groups = (in_features + group_size - 1) // group_size
+    def hook_fn(name):
+        def hook(module, inputs, output):
+            act = inputs[0].detach()
+            channel_max = act.abs().reshape(-1, act.shape[-1]).amax(dim=0)
+            if name in activations_max:
+                channel_max = torch.maximum(activations_max[name], channel_max)
+            activations_max[name] = channel_max
+        return hook
 
-            # Pad weight if needed for group quantization
-            pad_size = num_groups * group_size - in_features
-            if pad_size > 0:
-                weight_padded = F.pad(weight, (0, pad_size), value=0)
-            else:
-                weight_padded = weight
+    handles = [module.register_forward_hook(hook_fn(name)) for name, module in layers]
 
-            # Reshape to [out_features, num_groups, group_size]
-            weight_grouped = weight_padded.view(out_features, num_groups, group_size)
+    parameter = next(model.parameters())
+    config = getattr(model, "config", None)
+    embedding = next((m for m in model.modules() if isinstance(m, nn.Embedding)), None)
+    vocab_size = (
+        getattr(config, "vocab_size", None)
+        or getattr(model, "vocab_size", None)
+        or (embedding.num_embeddings if embedding is not None else 32000)
+    )
+    hidden_size = getattr(config, "hidden_size", None) or 768
+    seq_len = min(128, getattr(config, "max_position_embeddings", None) or 128)
 
-            if sym:
-                max_val = weight_grouped.abs().max(dim=2, keepdim=True).values  # [out_features, num_groups, 1]
-                scale = max_val / (2**(bits-1) - 1)
-                zero_point = torch.zeros_like(scale)
-            else:
-                min_val = weight_grouped.min(dim=2, keepdim=True).values
-                max_val = weight_grouped.max(dim=2, keepdim=True).values
-                scale = (max_val - min_val) / (2**bits - 1)
-                zero_point = -min_val / scale
+    def token_input():
+        return torch.randint(0, vocab_size, (1, seq_len), device=parameter.device)
 
-            quantized = torch.round(weight_grouped / scale + zero_point).clamp(0, 2**bits - 1)
-            quantized = quantized.view(orig_shape)
+    def hidden_input():
+        return torch.randn(1, seq_len, hidden_size, device=parameter.device, dtype=parameter.dtype)
 
-            # Replace module
-            parent_name = ".".join(name.split(".")[:-1])
-            child_name = name.split(".")[-1]
-            parent = model.get_submodule(parent_name) if parent_name else model
+    was_training = model.training
+    model.eval()
+    try:
+        with torch.no_grad():
+            # Models take token IDs or hidden states; use the first input type that works
+            for make_input in (token_input, hidden_input):
+                try:
+                    for _ in range(num_samples):
+                        model(make_input())
+                    break
+                except Exception:
+                    continue
+    finally:
+        for handle in handles:
+            handle.remove()
+        model.train(was_training)
 
-            setattr(parent, child_name, QuantizedLinear(
-                quantized, scale, zero_point, bits, group_size
-            ))
-
-    return quantized_model
+    return activations_max
 
 
 def smoothquant_quantize(model, bits: int = 8, alpha: float = 0.5, num_calibration_samples: int = 128):
-    """SmoothQuant W8A8 quantization with channel migration.
-    
-    Implements the core SmoothQuant algorithm:
-    1. Collect activation statistics (per-channel max abs) using calibration data
-    2. Compute per-channel scaling factors: s = (x_max^alpha) / (w_max^(1-alpha))
+    """SmoothQuant W8A8 quantization with channel migration. Modifies the model in place.
+
+    1. Collect the largest activation per input channel, using random calibration inputs
+    2. Compute scaling factors per input channel: s = x_max^alpha / w_max^(1-alpha)
     3. Migrate scaling: W' = W * s, X' = X / s
-    4. Quantize both weights and activations to INT8
-    
+    4. Quantize weights (per output channel) and activations (per tensor)
+
     Args:
         model: The model to quantize
         bits: Quantization bits (8 for W8A8)
-        alpha: Migration strength (0.5 = balanced, 0 = weight-only, 1 = activation-only)
+        alpha: Migration strength (0.5 = balanced)
         num_calibration_samples: Number of calibration samples for activation stats
     """
 
+    _check_bits(bits)
     print(f"SmoothQuant: W{bits}A{bits} quantization with alpha={alpha}")
 
-    device = next(model.parameters()).device
+    layers = _quantizable_layers(model)
+    activations_max = _collect_activation_max(model, layers, num_calibration_samples)
+    missing = [name for name, _ in layers if name not in activations_max]
+    if missing:
+        warnings.warn(
+            f"No activation statistics for {len(missing)} of {len(layers)} layers; "
+            "they are quantized without smoothing",
+            stacklevel=2,
+        )
 
-    # Step 1: Collect activation statistics
-    # We need to run forward passes to get activation ranges
-    activations_max = {}  # name -> max activation per channel (input to linear)
+    qmax = 2 ** (bits - 1) - 1
+    for name, module in layers:
+        weight = _linear_weight(module).float()
 
-    def hook_fn(name):
-        def hook(module, input, output):
-            # input[0] shape: [..., in_features] - this is what we need for SmoothQuant
-            # We want per-channel (in_features) max over batch/sequence dims
-            act = input[0]
-            if act.dim() >= 3:
-                # Per-channel max over batch and sequence dimensions
-                channel_max = act.abs().amax(dim=tuple(range(act.dim() - 1)))
-            else:
-                channel_max = act.abs().amax(dim=0)
-            if name not in activations_max:
-                activations_max[name] = channel_max.detach()
-            else:
-                activations_max[name] = torch.maximum(activations_max[name], channel_max.detach())
-        return hook
+        # Scaling factor per input channel
+        if name in activations_max:
+            x_max = activations_max[name].float().to(weight.device).clamp(min=1e-5)
+            w_max = weight.abs().amax(dim=0).clamp(min=1e-5)
+            s = (x_max.pow(alpha) / w_max.pow(1 - alpha)).clamp(min=1e-5)
+        else:
+            s = torch.ones(weight.shape[1], device=weight.device)
 
-    # Register hooks on all Linear layers
-    handles = []
-    for name, module in model.named_modules():
-        if isinstance(module, nn.Linear):
-            handle = module.register_forward_hook(hook_fn(name))
-            handles.append(handle)
+        weight_scaled = weight * s
+        w_scale = (weight_scaled.abs().amax(dim=1, keepdim=True) / qmax).clamp(min=1e-8)
+        weight_q = torch.round(weight_scaled / w_scale).clamp(-qmax, qmax)
 
-    # Generate dummy calibration data
-    model.eval()
-    with torch.no_grad():
-        # Determine vocab_size and input shape for calibration
-        vocab_size = 32000
-        seq_len = 128
-        batch_size = 1
-
-        # Try to get vocab_size from model config if available
-        if hasattr(model, 'config') and hasattr(model.config, 'vocab_size'):
-            vocab_size = model.config.vocab_size
-        elif hasattr(model, 'vocab_size'):
-            vocab_size = model.vocab_size
-
-        # Try to run forward with dummy input
-        for _ in range(num_calibration_samples):
-            try:
-                # For transformers models
-                input_ids = torch.randint(0, vocab_size, (batch_size, seq_len), device=device)
-                _ = model(input_ids)
-            except Exception:
-                # For simple models or models needing different inputs
-                try:
-                    # Try with random hidden states
-                    hidden_size = 768
-                    if hasattr(model, 'config') and hasattr(model.config, 'hidden_size'):
-                        hidden_size = model.config.hidden_size
-                    x = torch.randn(batch_size, seq_len, hidden_size, device=device)
-                    _ = model(x)
-                except Exception:
-                    pass
-
-    # Remove hooks
-    for handle in handles:
-        handle.remove()
-
-    # Step 2-4: Apply SmoothQuant to each Linear layer
-    for name, module in model.named_modules():
-        if isinstance(module, nn.Linear):
-            weight = module.weight.data  # [out_features, in_features]
-
-            # Get activation max for this layer's input
-            # The input to this linear layer comes from the previous layer's output
-            # We need to find which activation corresponds to this layer's input
-            # For simplicity, we use the activation max of this layer's output
-            # (which is the input to the NEXT layer)
-            act_max = activations_max.get(name)
-            if act_max is None:
-                # Fallback: use weight statistics (per input channel)
-                act_max = weight.abs().amax(dim=0)
-
-            # Ensure act_max has correct dimension (in_features)
-            if act_max.numel() != weight.shape[1]:
-                # Fallback to weight statistics
-                act_max = weight.abs().amax(dim=0)
-
-            # Compute per-channel scaling factors
-            # w_max: max per output channel (out_features)
-            w_max = weight.abs().amax(dim=1)  # [out_features]
-            # x_max: max per input channel (in_features)
-            x_max = act_max.clamp(min=1e-8)  # Avoid division by zero
-
-            # SmoothQuant scaling: s = x_max^alpha / w_max^(1-alpha)
-            # s_weight is per input channel (in_features)
-            s_weight = (x_max.pow(alpha) / w_max.mean().clamp(min=1e-8).pow(1 - alpha)).clamp(min=1e-8)
-
-            # Apply scaling to weight
-            # weight: [out_features, in_features]
-            # s_weight: [in_features] - broadcast to weight
-            weight_scaled = weight * s_weight.view(1, -1)
-
-            # Quantize weight to INT8 (symmetric)
-            w_scale = weight_scaled.abs().amax(dim=1, keepdim=True) / (2**(bits-1) - 1)
-            w_scale = w_scale.clamp(min=1e-8)
-            weight_q = torch.round(weight_scaled / w_scale).clamp(-(2**(bits-1)), 2**(bits-1)-1)
-            weight_dq = weight_q * w_scale
-
-            # For activations, we need to scale by 1/s_weight
-            # This is applied during forward pass
-
-            # Replace with quantized linear module
-            class SmoothQuantLinear(nn.Module):
-                def __init__(self, weight_q, w_scale, x_scale):
-                    super().__init__()
-                    self.register_buffer("weight", weight_q.to(torch.int8))
-                    self.register_buffer("w_scale", w_scale)  # [out_features, 1]
-                    self.register_buffer("x_scale", x_scale)  # [in_features]
-                    self.in_features = weight_q.shape[1]
-                    self.out_features = weight_q.shape[0]
-
-                def forward(self, x):
-                    # x: [..., in_features]
-                    # Scale input
-                    x_scaled = x * self.x_scale.view(*([1] * (x.dim() - 1)), -1)
-                    # Quantize input to INT8
-                    x_max = x_scaled.abs().amax(dim=tuple(range(x.dim() - 1)), keepdim=True).clamp(min=1e-8)
-                    x_scale_act = x_max / (2**(bits-1) - 1)
-                    x_q = torch.round(x_scaled / x_scale_act).clamp(-(2**(bits-1)), 2**(bits-1)-1)
-                    x_dq = x_q * x_scale_act
-
-                    # Dequantize weight and compute
-                    w_dq = self.weight.float() * self.w_scale.float()
-                    return F.linear(x_dq, w_dq.to(x.dtype))
-
-            parent_name = ".".join(name.split(".")[:-1])
-            child_name = name.split(".")[-1]
-            parent = model.get_submodule(parent_name) if parent_name else model
-
-            # x_scale is 1/s_weight for activation scaling
-            x_scale = 1.0 / s_weight
-            setattr(parent, child_name, SmoothQuantLinear(weight_q, w_scale, x_scale))
+        bias = module.bias.data.clone() if module.bias is not None else None
+        _replace_module(
+            model, name, SmoothQuantLinear(weight_q.to(torch.int8), w_scale, 1.0 / s, bits, bias)
+        )
 
     print("SmoothQuant quantization complete.")
     return model
@@ -641,6 +668,7 @@ if __name__ == "__main__":
     researcher = QuantizationResearcher(config)
     researcher.load_model(args.model)
     researcher.quantize()
+    researcher.save_quantized()
 
     if args.eval:
         researcher.evaluate_quantization()

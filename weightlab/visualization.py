@@ -3,7 +3,9 @@
 Visualization & Analysis for WeightLab
 Weight distributions, training curves, comparison plots
 """
+import argparse
 import json
+import os
 
 import matplotlib
 
@@ -431,6 +433,7 @@ def generate_report(
     experiment_dir = Path(experiment_dir)
     viz_dir = experiment_dir / "visualizations"
     viz_dir.mkdir(exist_ok=True)
+    output_path = experiment_dir / output_file
 
     visualizer = WeightVisualizer(str(viz_dir))
 
@@ -492,10 +495,11 @@ def generate_report(
 
     # Add all generated plots
     for img in sorted(viz_dir.glob("*.png")):
+        img_src = Path(os.path.relpath(img, output_path.parent)).as_posix()
         html += f"""
         <div class="plot">
             <h3>{img.stem.replace('_', ' ').title()}</h3>
-            <img src="{img.name}" alt="{img.stem}">
+            <img src="{img_src}" alt="{img.stem}">
         </div>
 """
 
@@ -518,7 +522,6 @@ def generate_report(
 </html>
 """
 
-    output_path = experiment_dir / output_file
     with open(output_path, "w") as f:
         f.write(html)
 
@@ -538,13 +541,20 @@ def flatten_dict(d: dict, parent_key: str = "", sep: str = ".") -> dict:
     return dict(items)
 
 
-if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser()
+def main(argv: Optional[List[str]] = None) -> None:
+    """Command-line entry point for report generation."""
+    parser = argparse.ArgumentParser(description="Generate a WeightLab experiment report")
     parser.add_argument("--experiment-dir", required=True, help="Experiment output directory")
-    parser.add_argument("--output", default="report.html")
+    parser.add_argument(
+        "--output", default="report.html", help="Report file, relative to the experiment directory"
+    )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if not Path(args.experiment_dir).is_dir():
+        parser.error(f"experiment directory not found: {args.experiment_dir}")
 
     generate_report(args.experiment_dir, args.output)
+
+
+if __name__ == "__main__":
+    main()

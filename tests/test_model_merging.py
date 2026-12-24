@@ -2,6 +2,7 @@
 """
 Tests for model_merging.py - Pure PyTorch tensor operations (no transformers needed).
 """
+import copy
 import os
 import tempfile
 
@@ -322,6 +323,97 @@ class TestMergeConfig:
         assert config.ties_elect_sign == "max_freq"
         assert config.dtype == "float32"
         assert config.device == "cpu"
+
+
+def tiny_gpt2(seed=0):
+    from transformers import GPT2Config, GPT2LMHeadModel
+
+    torch.manual_seed(seed)
+    config = GPT2Config(
+        vocab_size=50, n_embd=32, n_layer=1, n_head=2, n_positions=16,
+        bos_token_id=0, eos_token_id=0,
+    )
+    return GPT2LMHeadModel(config).eval()
+
+
+def merge(models, method, **kwargs):
+    config = MergeConfig(method=method, models=[], device="cpu", dtype="float32", **kwargs)
+    merger = ModelMerger(config)
+    merger.models = [copy.deepcopy(m) for m in models]
+    return merger.merge()
+
+
+def linear(weight):
+    layer = nn.Linear(len(weight[0]), len(weight), bias=False)
+    layer.weight.data = torch.tensor(weight)
+    return layer
+
+
+class TestMergeCorrectness:
+    """Numerical checks for the merge methods."""
+
+    @pytest.mark.parametrize("method", ["linear", "slerp", "dare", "ties", "task_arithmetic"])
+    def test_identical_models_are_unchanged(self, method):
+        model = SimpleModel(50, 16)
+        merged = merge([model, model], method)
+        for key, value in model.state_dict().items():
+            assert torch.allclose(merged.state_dict()[key], value, atol=1e-5), key
+
+    @pytest.mark.parametrize("method, weights", [("linear", [0.5, 0.5]), ("task_arithmetic", [0.5])])
+    def test_tied_weights_are_merged_once(self, method, weights):
+        a, b = tiny_gpt2(1), tiny_gpt2(2)
+        merged = merge([a, b], method, weights=weights)
+        expected = (a.transformer.wte.weight + b.transformer.wte.weight) / 2
+        assert torch.allclose(merged.transformer.wte.weight, expected, atol=1e-6)
+
+    @pytest.mark.parametrize("method", ["dare", "ties"])
+    def test_without_pruning_matches_linear(self, method):
+        models = [SimpleModel(50, 16) for _ in range(2)]
+        options = {"dare_prune_ratio": 0.0, "ties_trim_ratio": 0.0}
+        merged = merge(models, method, weights=[0.6, 0.4], **options).state_dict()
+        expected = merge(models, "linear", weights=[0.6, 0.4]).state_dict()
+        for key in expected:
+            assert torch.allclose(merged[key], expected[key], atol=1e-5), key
+
+    def test_ties_drops_disagreeing_and_small_differences(self):
+        base = linear([[1.0, 1.0, 1.0, 1.0]])
+        a = linear([[4.0, 3.0, 1.1, 1.0]])  # differences: 3, 2, 0.1, 0
+        b = linear([[3.0, -4.0, 1.0, 1.1]])  # differences: 2, -5, 0, 0.1
+        merged = merge([base, a, b], "ties", weights=[0.0, 0.5, 0.5], ties_trim_ratio=0.5)
+        assert torch.allclose(merged.weight, torch.tensor([[3.5, -1.5, 1.0, 1.0]]))
+
+    def test_ties_max_freq_uses_the_majority(self):
+        base = linear([[0.0]])
+        others = [linear([[1.0]]), linear([[1.0]]), linear([[-5.0]])]
+        options = {"weights": [0.0, 1.0, 1.0, 1.0], "ties_trim_ratio": 0.0}
+        by_sum = merge([base, *others], "ties", ties_elect_sign="sum", **options)
+        by_count = merge([base, *others], "ties", ties_elect_sign="max_freq", **options)
+        assert by_sum.weight.item() == pytest.approx(-5.0)
+        assert by_count.weight.item() == pytest.approx(2.0)
+
+    def test_slerp_interpolates_direction_independently_of_magnitude(self):
+        merged = merge([linear([[1.0, 0.0]]), linear([[0.0, 3.0]])], "slerp", slerp_t=0.5)
+        expected = 2.0 / 2**0.5
+        assert torch.allclose(merged.weight, torch.tensor([[expected, expected]]), atol=1e-4)
+
+    def test_integer_buffers_are_kept(self):
+        model = nn.Linear(2, 2)
+        model.register_buffer("position_ids", torch.arange(5000))
+        merged = merge([model, model], "linear")
+        assert torch.equal(merged.position_ids, torch.arange(5000))
+
+    @pytest.mark.parametrize(
+        "method, options",
+        [
+            ("linear", {"weights": [1.0]}),
+            ("dare", {"dare_prune_ratio": 1.0}),
+            ("ties", {"ties_trim_ratio": 1.5}),
+            ("ties", {"ties_elect_sign": "unknown"}),
+        ],
+    )
+    def test_invalid_options_are_rejected(self, method, options):
+        with pytest.raises(ValueError):
+            merge([nn.Linear(2, 2)] * 2, method, **options)
 
 
 if __name__ == "__main__":

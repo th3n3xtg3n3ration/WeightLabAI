@@ -3,11 +3,11 @@
 Model Merging for WeightLab
 SLERP, DARE, TIES, Linear, Task Arithmetic merging methods
 """
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List
+from typing import Callable, List
 
-import numpy as np
 import torch
 from transformers import (
     AutoModel,
@@ -23,7 +23,9 @@ class MergeConfig:
     """Configuration for model merging."""
     method: str = "linear"  # linear, slerp, dare, ties, task_arithmetic
     models: List[str] = None  # List of model paths
-    weights: List[float] = None  # Weights for each model (sum=1)
+    # One weight per model (sum=1); for task_arithmetic, one per finetuned model.
+    # dare, ties and task_arithmetic treat the first model as the base.
+    weights: List[float] = None
 
     # DARE/TIES params
     dare_prune_ratio: float = 0.5  # Fraction of params to reset
@@ -38,6 +40,14 @@ class MergeConfig:
     dtype: str = "float16"
     device: str = "cuda"
     output_dir: str = "./merged_model"
+
+
+def _weighted_sum(tensors: List[torch.Tensor], weights: List[float]) -> torch.Tensor:
+    """Return Σ w_i * t_i."""
+    total = torch.zeros_like(tensors[0])
+    for tensor, weight in zip(tensors, weights):
+        total += weight * tensor
+    return total
 
 
 class ModelMerger:
@@ -104,6 +114,8 @@ class ModelMerger:
         """Execute merge based on configured method."""
 
         method = self.config.method.lower()
+        if method in ("dare", "ties") and len(self.models) < 2:
+            raise ValueError(f"{method.upper()} needs a base model + at least 1 other model")
 
         if method == "linear":
             return self._merge_linear()
@@ -118,32 +130,50 @@ class ModelMerger:
         else:
             raise ValueError(f"Unknown merge method: {method}")
 
-    def _merge_linear(self) -> AutoModelForCausalLM:
-        """Linear interpolation: θ_merged = Σ w_i * θ_i"""
+    def _model_weights(self, count: int) -> List[float]:
+        """Return the configured weights, or equal weights, after checking their number."""
+        weights = self.config.weights or [1.0 / count] * count
+        if len(weights) != count:
+            raise ValueError(f"Expected {count} weights, got {len(weights)}")
+        return weights
 
-        weights = self.config.weights or [1.0 / len(self.models)] * len(self.models)
-        weights = torch.tensor(weights, device=self.device, dtype=torch.float32)
+    def _merge_tensors(
+        self, merge_fn: Callable[[List[torch.Tensor]], torch.Tensor]
+    ) -> AutoModelForCausalLM:
+        """Apply merge_fn to each floating-point tensor and load the result into the first model.
 
-        print(f"Linear merge with weights: {weights.tolist()}")
-
+        Results go into new tensors. Writing in place would merge tied weights twice, because
+        several state dict keys can share the same storage. Integer and boolean buffers are
+        kept from the first model.
+        """
         merged_model = self.models[0]
-        merged_state = merged_model.state_dict()
+        states = [model.state_dict() for model in self.models]
+        merged_state = {}
 
         with torch.no_grad():
-            for key in merged_state.keys():
-                # Stack all model params
-                stacked = torch.stack([
-                    model.state_dict()[key].to(self.device, dtype=torch.float32)
-                    for model in self.models
-                ], dim=0)
-
-                # Weighted average
-                merged_state[key].copy_(
-                    (stacked * weights.view(-1, *[1]*len(stacked.shape[1:]))).sum(dim=0).to(self.dtype)
-                )
+            for key, base in states[0].items():
+                if not base.is_floating_point():
+                    merged_state[key] = base
+                    continue
+                tensors = [state[key].to(self.device, dtype=torch.float32) for state in states]
+                merged_state[key] = merge_fn(tensors).to(base.device, dtype=base.dtype)
 
         merged_model.load_state_dict(merged_state)
         return merged_model
+
+    def _merge_linear(self) -> AutoModelForCausalLM:
+        """Linear interpolation: θ_merged = Σ w_i * θ_i"""
+
+        weights = self._model_weights(len(self.models))
+        if abs(sum(weights) - 1.0) > 1e-3:
+            warnings.warn(
+                f"Linear merge weights sum to {sum(weights):.4g}, not 1; "
+                "this rescales the merged model",
+                stacklevel=2,
+            )
+        print(f"Linear merge with weights: {weights}")
+
+        return self._merge_tensors(lambda tensors: _weighted_sum(tensors, weights))
 
     def _merge_slerp(self) -> AutoModelForCausalLM:
         """Spherical Linear Interpolation (SLERP) between 2 models."""
@@ -154,144 +184,80 @@ class ModelMerger:
         t = self.config.slerp_t
         print(f"SLERP merge with t={t}")
 
-        merged_model = self.models[0]
-        merged_state = merged_model.state_dict()
+        def slerp(tensors: List[torch.Tensor]) -> torch.Tensor:
+            a, b = tensors
+            mag_a, mag_b = a.norm(), b.norm()
 
-        model_a = self.models[0].state_dict()
-        model_b = self.models[1].state_dict()
+            # Interpolate direction and magnitude separately
+            a_unit = a / (mag_a + 1e-8)
+            b_unit = b / (mag_b + 1e-8)
+            dot = (a_unit * b_unit).sum().clamp(-1 + 1e-6, 1 - 1e-6)
+            omega = torch.acos(dot)
+            direction = torch.sin((1 - t) * omega) * a_unit + torch.sin(t * omega) * b_unit
 
-        with torch.no_grad():
-            for key in merged_state.keys():
-                a = model_a[key].to(self.device, dtype=torch.float32).flatten()
-                b = model_b[key].to(self.device, dtype=torch.float32).flatten()
+            magnitude = (1 - t) * mag_a + t * mag_b
+            return direction / (direction.norm() + 1e-8) * magnitude
 
-                # Normalize
-                a_norm = a / (a.norm() + 1e-8)
-                b_norm = b / (b.norm() + 1e-8)
-
-                # Compute angle
-                dot = (a_norm * b_norm).sum().clamp(-1 + 1e-6, 1 - 1e-6)
-                omega = torch.acos(dot)
-                sin_omega = torch.sin(omega)
-
-                # SLERP formula
-                if sin_omega > 1e-6:
-                    slerped = (torch.sin((1 - t) * omega) / sin_omega) * a + \
-                              (torch.sin(t * omega) / sin_omega) * b
-                else:
-                    # Fallback to linear if vectors are parallel
-                    slerped = (1 - t) * a + t * b
-
-                # Rescale to original magnitude
-                mag_a = a.norm()
-                mag_b = b.norm()
-                mag_interp = (1 - t) * mag_a + t * mag_b
-                slerped = slerped / (slerped.norm() + 1e-8) * mag_interp
-
-                merged_state[key].copy_(slerped.view(model_a[key].shape).to(self.dtype))
-
-        merged_model.load_state_dict(merged_state)
-        return merged_model
+        return self._merge_tensors(slerp)
 
     def _merge_dare(self) -> AutoModelForCausalLM:
-        """DARE: Drop And REscale (merge with pruning)."""
+        """DARE: Drop And REscale the differences from the first (base) model."""
 
-        weights = self.config.weights or [1.0 / len(self.models)] * len(self.models)
+        weights = self._model_weights(len(self.models))
         prune_ratio = self.config.dare_prune_ratio
+        if not 0 <= prune_ratio < 1:
+            raise ValueError(f"dare_prune_ratio must be in [0, 1), got {prune_ratio}")
 
         print(f"DARE merge: weights={weights}, prune_ratio={prune_ratio}")
 
-        merged_model = self.models[0]
-        merged_state = merged_model.state_dict()
+        def dare(tensors: List[torch.Tensor]) -> torch.Tensor:
+            base = tensors[0]
+            deltas = []
+            for tensor in tensors[1:]:
+                delta = tensor - base
+                mask = torch.rand_like(delta) >= prune_ratio
+                deltas.append(delta * mask / (1 - prune_ratio))
+            return base + _weighted_sum(deltas, weights[1:])
 
-        with torch.no_grad():
-            for key in merged_state.keys():
-                # Stack params
-                stacked = torch.stack([
-                    model.state_dict()[key].to(self.device, dtype=torch.float32)
-                    for model in self.models
-                ], dim=0)
-
-                # DARE: randomly zero out weights then rescale
-                # For each model, keep (1 - prune_ratio) fraction
-                mask = torch.rand_like(stacked) > prune_ratio
-                pruned = stacked * mask.float()
-
-                # Rescale to compensate for dropped weights
-                rescaled = pruned / (1 - prune_ratio)
-
-                # Weighted average
-                weight_tensor = torch.tensor(weights, device=self.device, dtype=torch.float32)
-                merged_state[key].copy_(
-                    (rescaled * weight_tensor.view(-1, *[1]*len(rescaled.shape[1:]))).sum(dim=0).to(self.dtype)
-                )
-
-        merged_model.load_state_dict(merged_state)
-        return merged_model
+        return self._merge_tensors(dare)
 
     def _merge_ties(self) -> AutoModelForCausalLM:
-        """TIES: Trim, Elect Sign, Merge."""
+        """TIES: Trim, Elect Sign, Merge the differences from the first (base) model."""
 
-        weights = self.config.weights or [1.0 / len(self.models)] * len(self.models)
+        weights = self._model_weights(len(self.models))
         trim_ratio = self.config.ties_trim_ratio
+        elect_sign = self.config.ties_elect_sign
+        if not 0 <= trim_ratio <= 1:
+            raise ValueError(f"ties_trim_ratio must be in [0, 1], got {trim_ratio}")
+        if elect_sign not in ("sum", "max_freq"):
+            raise ValueError(f"Unknown ties_elect_sign: {elect_sign}")
 
         print(f"TIES merge: weights={weights}, trim_ratio={trim_ratio}")
 
-        merged_model = self.models[0]
-        merged_state = merged_model.state_dict()
+        def ties(tensors: List[torch.Tensor]) -> torch.Tensor:
+            base = tensors[0]
 
-        model_states = [m.state_dict() for m in self.models]
+            # TRIM: zero out the smallest differences of each model
+            deltas = []
+            for tensor in tensors[1:]:
+                delta = (tensor - base).flatten()
+                n_trim = int(delta.numel() * trim_ratio)
+                if n_trim > 0:
+                    delta[delta.abs().topk(n_trim, largest=False).indices] = 0
+                deltas.append(delta.view(base.shape))
+            stacked = torch.stack(deltas)
 
-        with torch.no_grad():
-            for key in merged_state.keys():
-                # Stack all model params
-                stacked = torch.stack([
-                    model_states[i][key].to(self.device, dtype=torch.float32)
-                    for i in range(len(self.models))
-                ], dim=0)  # [n_models, *shape]
+            # ELECT SIGN: by total value, or by majority with the total breaking ties
+            sign = torch.sign(stacked.sum(dim=0))
+            if elect_sign == "max_freq":
+                majority = torch.sign(torch.sign(stacked).sum(dim=0))
+                sign = torch.where(majority != 0, majority, sign)
 
-                flat_shape = stacked.shape[1:]
-                n_params = np.prod(flat_shape)
-                n_trim = int(n_params * trim_ratio)
+            # MERGE: only differences that agree with the elected sign contribute
+            agreeing = stacked * (torch.sign(stacked) == sign)
+            return base + _weighted_sum(list(agreeing), weights[1:])
 
-                # Process each model's params
-                processed = []
-                for i in range(len(self.models)):
-                    param = stacked[i].flatten()
-
-                    # TRIM: zero out smallest magnitude values
-                    if n_trim > 0:
-                        abs_vals = param.abs()
-                        threshold = abs_vals.kthvalue(n_trim).values
-                        mask = abs_vals > threshold
-                        param = param * mask.float()
-
-                    processed.append(param.view(flat_shape))
-
-                stacked_trimmed = torch.stack(processed, dim=0)
-
-                # ELECT SIGN: determine consensus sign
-                if self.config.ties_elect_sign == "sum":
-                    sign = torch.sign(stacked_trimmed.sum(dim=0))
-                elif self.config.ties_elect_sign == "max_freq":
-                    signs = torch.sign(stacked_trimmed)
-                    sign = (signs == 1).sum(dim=0) > (signs == -1).sum(dim=0)
-                    sign = sign.float() * 2 - 1
-                else:
-                    sign = torch.ones_like(stacked_trimmed[0])
-
-                # Apply sign consensus
-                aligned = stacked_trimmed * sign
-
-                # MERGE: weighted average of magnitude, then apply sign
-                weight_tensor = torch.tensor(weights, device=self.device, dtype=torch.float32)
-                merged_mag = (aligned.abs() * weight_tensor.view(-1, *[1]*len(aligned.shape[1:]))).sum(dim=0)
-                merged = merged_mag * sign
-
-                merged_state[key].copy_(merged.to(self.dtype))
-
-        merged_model.load_state_dict(merged_state)
-        return merged_model
+        return self._merge_tensors(ties)
 
     def _merge_task_arithmetic(self) -> AutoModelForCausalLM:
         """Task Arithmetic: θ_pre + Σ w_i * (θ_ft_i - θ_pre)."""
@@ -300,38 +266,14 @@ class ModelMerger:
             raise ValueError("Task Arithmetic needs base model + at least 1 finetuned model")
 
         # First model is base, rest are finetuned
-        base_model = self.models[0]
-        ft_models = self.models[1:]
-        weights = self.config.weights or [1.0 / len(ft_models)] * len(ft_models)
+        weights = self._model_weights(len(self.models) - 1)
+        print(f"Task Arithmetic: base + {len(weights)} tasks, weights={weights}")
 
-        print(f"Task Arithmetic: base + {len(ft_models)} tasks, weights={weights}")
+        def task_arithmetic(tensors: List[torch.Tensor]) -> torch.Tensor:
+            base = tensors[0]
+            return base + _weighted_sum([t - base for t in tensors[1:]], weights)
 
-        base_state = base_model.state_dict()
-        ft_states = [m.state_dict() for m in ft_models]
-
-        merged_state = base_state.copy()
-        weight_tensor = torch.tensor(weights, device=self.device, dtype=torch.float32)
-
-        with torch.no_grad():
-            for key in merged_state.keys():
-                base_param = base_state[key].to(self.device, dtype=torch.float32)
-
-                # Compute task vectors (ft - base)
-                task_vectors = []
-                for ft_state in ft_states:
-                    ft_param = ft_state[key].to(self.device, dtype=torch.float32)
-                    task_vectors.append(ft_param - base_param)
-
-                stacked = torch.stack(task_vectors, dim=0)
-
-                # Weighted sum of task vectors
-                delta = (stacked * weight_tensor.view(-1, *[1]*len(stacked.shape[1:]))).sum(dim=0)
-
-                # Apply to base
-                merged_state[key].copy_((base_param + delta).to(self.dtype))
-
-        base_model.load_state_dict(merged_state)
-        return base_model
+        return self._merge_tensors(task_arithmetic)
 
     def save_merged(self, merged_model, output_dir: str = None):
         """Save merged model."""
@@ -365,6 +307,7 @@ class ModelMerger:
 
         output_dir = Path(self.config.output_dir)
         merged_model.save_pretrained(output_dir / "temp_merged")
+        self.tokenizer.save_pretrained(output_dir / "temp_merged")
 
         config = EvalConfig(
             model_path=str(output_dir / "temp_merged"),
